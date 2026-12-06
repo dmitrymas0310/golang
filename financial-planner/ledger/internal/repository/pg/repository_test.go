@@ -144,7 +144,7 @@ func TestRepositoriesCanceledContext(t *testing.T) {
 
 func TestRepositoriesQueryErrors(t *testing.T) {
 	testutil.Database(t)
-	if _, err := ledger.DB.Exec(`DROP TABLE expenses, budgets`); err != nil {
+	if _, err := ledger.DB.ExecContext(t.Context(), `DROP TABLE expenses, budgets`); err != nil {
 		t.Fatal(err)
 	}
 	for name, operation := range repositoryOperations(ledger.DB) {
@@ -160,6 +160,7 @@ func TestRepositoriesQueryErrors(t *testing.T) {
 func repositoryOperations(connection *sql.DB) map[string]func(context.Context) error {
 	budgets := pg.NewBudgetRepository(connection)
 	expenses := pg.NewTransactionRepository(connection)
+	reports := pg.NewReportRepository(connection)
 	return map[string]func(context.Context) error{
 		"budget upsert": func(ctx context.Context) error {
 			return budgets.Upsert(ctx, domain.Budget{Category: "Food", Limit: 100})
@@ -178,6 +179,14 @@ func repositoryOperations(connection *sql.DB) map[string]func(context.Context) e
 		},
 		"expense list": func(ctx context.Context) error {
 			_, err := expenses.List(ctx)
+			return err
+		},
+		"report categories": func(ctx context.Context) error {
+			_, err := reports.Categories(ctx, "2026-11-01", "2026-11-30")
+			return err
+		},
+		"report sum": func(ctx context.Context) error {
+			_, err := reports.SumByCategory(ctx, "Food", "2026-11-01", "2026-11-30")
 			return err
 		},
 		"expense sum": func(ctx context.Context) error {

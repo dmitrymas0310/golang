@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"sort"
+	"sync"
 	"time"
 
 	"ledger/internal/domain"
@@ -48,15 +50,18 @@ func (s *reportService) GetReportSummary(ctx context.Context, from, to string) (
 	}
 	key := "report:summary:" + fromDate.Format(time.DateOnly) + ":" + toDate.Format(time.DateOnly)
 	value, found, cacheErr := s.cache.Get(ctx, key)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if cacheErr != nil {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
 		log.Printf("cannot read report cache; using report repository: %v", cacheErr)
 	}
 	if found {
 		var summary []domain.ReportSummary
 		if err := json.Unmarshal(value, &summary); err == nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			if summary == nil {
 				summary = make([]domain.ReportSummary, 0)
 			}
@@ -67,12 +72,12 @@ func (s *reportService) GetReportSummary(ctx context.Context, from, to string) (
 		}
 	}
 	log.Printf("report summary cache miss: key=%s", key)
-	summary, err := s.repository.Summary(ctx, fromDate.Format(time.DateOnly), toDate.Format(time.DateOnly))
+	summary, err := s.calculateSummary(ctx, fromDate.Format(time.DateOnly), toDate.Format(time.DateOnly))
 	if err != nil {
 		return nil, err
 	}
-	if summary == nil {
-		summary = make([]domain.ReportSummary, 0)
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	// Ошибка кеша не меняет успешный результат отчёта.
 	if cacheErr == nil {
@@ -83,5 +88,61 @@ func (s *reportService) GetReportSummary(ctx context.Context, from, to string) (
 			log.Printf("cannot write report cache: %v", err)
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return summary, nil
+}
+
+func (s *reportService) calculateSummary(ctx context.Context, from, to string) ([]domain.ReportSummary, error) {
+	stopHeartbeat := startReportHeartbeat(ctx)
+	defer func() {
+		stopHeartbeat()
+		if err := ctx.Err(); err != nil {
+			log.Printf("report calculation canceled via ctx.Done(): %v; workers finished", err)
+		}
+	}()
+
+	categories, err := s.repository.Categories(ctx, from, to)
+	if contextErr := ctx.Err(); contextErr != nil {
+		return nil, contextErr
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get report categories: %w", err)
+	}
+
+	workerCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	summary := make([]domain.ReportSummary, len(categories))
+	var workers sync.WaitGroup
+	for index, category := range categories {
+		if workerCtx.Err() != nil {
+			break
+		}
+		workers.Add(1)
+		go func(index int, category string) {
+			defer workers.Done()
+			if workerCtx.Err() != nil {
+				return
+			}
+			total, err := s.repository.SumByCategory(workerCtx, category, from, to)
+			if err != nil {
+				// WithCancelCause сохраняет первую ошибку и отменяет соседние запросы.
+				cancel(fmt.Errorf("calculate report category %q: %w", category, err))
+				return
+			}
+			// Срез не расширяется: у каждой горутины собственный индекс.
+			summary[index] = domain.ReportSummary{Category: category, Total: total}
+		}(index, category)
+	}
+	workers.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := context.Cause(workerCtx); err != nil {
+		return nil, err
+	}
+	// Результат читается и сортируется только после завершения всех работников.
+	sort.Slice(summary, func(i, j int) bool { return summary[i].Category < summary[j].Category })
 	return summary, nil
 }

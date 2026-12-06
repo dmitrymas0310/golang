@@ -72,3 +72,33 @@ func TestUnitOfWorkCanceledContext(t *testing.T) {
 		t.Fatalf("error = %v, want context.Canceled", err)
 	}
 }
+
+func TestUnitOfWorkCanceledBeforeCommit(t *testing.T) {
+	testutil.Database(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err := pg.NewUnitOfWork(ledger.DB).WithinTransaction(ctx, func(budgets domain.BudgetRepository, transactions domain.TransactionRepository) error {
+		if err := budgets.Upsert(ctx, domain.Budget{Category: "Food", Limit: 100}); err != nil {
+			return err
+		}
+		if _, err := transactions.Add(ctx, domain.Transaction{Amount: 10, Category: "Food", Date: "2026-11-02"}); err != nil {
+			return err
+		}
+		cancel()
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled", err)
+	}
+	budgets, err := pg.NewBudgetRepository(ledger.DB).List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	transactions, err := pg.NewTransactionRepository(ledger.DB).List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(budgets) != 0 || len(transactions) != 0 {
+		t.Fatalf("canceled operation persisted changes: budgets = %v, transactions = %v", budgets, transactions)
+	}
+}

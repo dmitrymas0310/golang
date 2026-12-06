@@ -56,7 +56,7 @@ func testTransactionListOrder(t *testing.T) {
 		}
 	}
 	// NULL может присутствовать в строках, добавленных напрямую через SQL.
-	if _, err := ledger.DB.Exec(`UPDATE expenses SET description = NULL WHERE id = 2`); err != nil {
+	if _, err := ledger.DB.ExecContext(t.Context(), `UPDATE expenses SET description = NULL WHERE id = 2`); err != nil {
 		t.Fatal(err)
 	}
 	got, err := ledger.ListTransactions()
@@ -85,7 +85,7 @@ func testDecimalBudget(t *testing.T) {
 
 func testQueryErrors(t *testing.T) {
 	resetLedger(t)
-	if _, err := ledger.DB.Exec(`DROP TABLE expenses, budgets`); err != nil {
+	if _, err := ledger.DB.ExecContext(t.Context(), `DROP TABLE expenses, budgets`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ledger.ListTransactions(); err == nil {

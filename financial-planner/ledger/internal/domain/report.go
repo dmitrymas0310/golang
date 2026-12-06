@@ -12,9 +12,12 @@ type ReportSummary struct {
 	Total    float64 `json:"total"`
 }
 
-// ReportRepository возвращает суммы расходов по категориям за включённый интервал.
-// Даты передаются в формате YYYY-MM-DD. Результат отсортирован по категории;
-// при отсутствии расходов возвращается пустой срез.
+// ReportRepository предоставляет данные для расчёта отчёта за включённый интервал.
+// Даты передаются в формате YYYY-MM-DD. Реализация должна поддерживать
+// конкурентные вызовы и учитывать отмену переданного контекста.
 type ReportRepository interface {
-	Summary(ctx context.Context, from, to string) ([]ReportSummary, error)
+	// Categories возвращает уникальные категории расходов за период.
+	Categories(ctx context.Context, from, to string) ([]string, error)
+	// SumByCategory возвращает сумму расходов категории за период, без расходов — 0.
+	SumByCategory(ctx context.Context, category, from, to string) (float64, error)
 }

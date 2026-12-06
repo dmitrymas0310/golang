@@ -107,9 +107,15 @@ curl http://localhost:8080/ping
 
 `GET /api/budgets` возвращает `200 OK` и JSON-массив `BudgetResponse`, отсортированный по категории. При отсутствии бюджетов возвращается `[]`.
 
-`GET /api/reports/summary` возвращает `200 OK` и массив `{"category":"…","total":…}` за включённый интервал `from`–`to`. Параметры обязательны и имеют формат `YYYY-MM-DD`; неправильный диапазон возвращает `400`.
+`GET /api/reports/summary` возвращает `200 OK` и объект `{"еда":1234.56,"транспорт":789}` за включённый интервал `from`–`to`; без расходов — `{}`. Gateway разбирает обязательные параметры в формате `YYYY-MM-DD`, проверяет календарные даты и порядок границ; неправильный диапазон возвращает `400` до вызова Ledger. Таймаут или отмена операции возвращают `504` с JSON-ошибкой.
 
 `PUT /api/budgets` пока возвращает `501 Not Implemented`. Неподдерживаемые методы возвращают `405 Method Not Allowed`, неизвестные пути — `404 Not Found`.
+
+### Таймауты запросов
+
+По умолчанию middleware ограничивает обработку каждого маршрута Gateway **2 секундами**. Настройка выполняется через `const DefaultRequestTimeout = 2 * time.Second` в [gateway/internal/api/timeout_middleware.go](gateway/internal/api/timeout_middleware.go). После изменения константы пересоберите и перезапустите Gateway (`go run .` из `gateway`).
+
+При превышении лимита API возвращает `504 Gateway Timeout`, `Content-Type: application/json; charset=utf-8` и `{"error":"request timed out"}`. При отмене родительского контекста — тот же код `504` и `{"error":"request canceled"}`, если соединение доступно. Контекст передаётся от HTTP-обработчиков до SQL-запросов; работники отчёта и heartbeat завершаются при отмене. Частичный отчёт не сохраняется в кеше. Таймаут запуска сервиса 5 секунд и TTL кеша 30 секунд задаются отдельно.
 
 ### Примеры cURL
 
@@ -147,7 +153,16 @@ curl -i 'http://localhost:8080/api/reports/summary?from=2025-09-01&to=2025-09-30
 curl -i 'http://localhost:8080/api/reports/summary?from=2025-09-01&to=2025-09-30'
 ```
 
-Для новой БД после расхода `450` оба ответа содержат `[{"category":"еда","total":450}]`. В консоли Gateway первый запрос без готового ключа отмечается как `report summary cache miss`, повторный — как `report summary cache hit`.
+Для новой БД после расхода `450` оба ответа содержат `{"еда":450}`. В консоли Gateway первый запрос без готового ключа отмечается как `report summary cache miss`, повторный — как `report summary cache hit`.
+
+Пример HTTP-ответа после созданной выше транзакции:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+
+{"еда":450}
+```
 
 Проверка ошибки валидации (`400`):
 
@@ -320,13 +335,13 @@ docker exec cashcraft-redis redis-cli PING
 
 Настройка выполняется в `ledger/internal/cache` через официальный `github.com/redis/go-redis/v9`. `ledger.Open(ctx)` также создаёт отдельный клиент Redis для приложения. После успешного `PING` выводится `Redis connected: addr=... db=...`. Возвращённая `closeFn` закрывает Redis и PostgreSQL; Gateway и CLI вызывают её через `defer`.
 
-Функция `GetReportSummary(ctx, from, to)` принимает две строки `YYYY-MM-DD` и возвращает `([]ReportSummary, error)`. Она агрегирует `SUM(amount) GROUP BY category` по включённому интервалу дат, сортируя строки по категории:
+Функция `GetReportSummary(ctx, from, to)` принимает две строки `YYYY-MM-DD` и возвращает `([]ReportSummary, error)`. При промахе кеша она получает `DISTINCT` категорий расходов за включённый интервал, запускает отдельную горутину с SQL-суммированием для каждой категории и ожидает их через `sync.WaitGroup`. Работники используют контекст запроса; при ошибке одного отменяются остальные. Результат собирается без конкурентного изменения map и сортируется по категории:
 
 ```go
 summary, err := application.GetReportSummary(ctx, "2026-11-01", "2026-11-30")
 ```
 
-Пример результата в JSON:
+Пример результата метода Ledger и формата кеша (Gateway преобразует его в объект `{"Food":450}`):
 
 ```json
 [{"category":"Food","total":450}]

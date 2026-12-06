@@ -30,6 +30,9 @@ func (u *UnitOfWork) WithinTransaction(ctx context.Context, fn func(domain.Budge
 	if err := fn(budgets, NewTransactionRepository(tx)); err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit ledger transaction: %w", err)
 	}

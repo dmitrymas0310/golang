@@ -147,7 +147,7 @@ func TestFactoryWithoutRedis(t *testing.T) {
 	}
 	defer closeFn()
 	summary, err := application.GetReportSummary(context.Background(), "2026-01-01", "2026-01-31")
-	if err != nil || len(summary) != 1 || state.queries.Load() != 1 {
+	if err != nil || len(summary) != 1 || state.queries.Load() != 2 {
 		t.Fatalf("report without Redis: %v, %v", summary, err)
 	}
 }
@@ -186,20 +186,31 @@ func (c factoryConn) Begin() (driver.Tx, error) {
 	c.state.queries.Add(1)
 	return nil, errors.New("unexpected transaction")
 }
-func (c factoryConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+func (c factoryConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
 	c.state.queries.Add(1)
-	return &factoryRows{}, nil
+	switch {
+	case strings.Contains(query, "SELECT DISTINCT category"):
+		return &factoryRows{columns: []string{"category"}, values: []driver.Value{"Food"}}, nil
+	case strings.Contains(query, "SELECT COALESCE(SUM(amount)"):
+		return &factoryRows{columns: []string{"total"}, values: []driver.Value{float64(100)}}, nil
+	default:
+		return &factoryRows{columns: []string{"category", "total"}, values: []driver.Value{"Food", float64(100)}}, nil
+	}
 }
 
-type factoryRows struct{ read bool }
+type factoryRows struct {
+	read    bool
+	columns []string
+	values  []driver.Value
+}
 
-func (*factoryRows) Columns() []string { return []string{"category", "total"} }
-func (*factoryRows) Close() error      { return nil }
+func (r *factoryRows) Columns() []string { return r.columns }
+func (*factoryRows) Close() error        { return nil }
 func (r *factoryRows) Next(values []driver.Value) error {
 	if r.read {
 		return io.EOF
 	}
 	r.read = true
-	values[0], values[1] = "Food", float64(100)
+	copy(values, r.values)
 	return nil
 }

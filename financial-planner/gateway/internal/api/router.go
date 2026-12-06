@@ -16,9 +16,10 @@ func NewHandler(application ledger.Service) *Handler {
 	return &Handler{service: application}
 }
 
-// RegisterRoutes подключает HTTP API с общим префиксом /api.
+// RegisterRoutes подключает маршруты Gateway с общим таймаутом запросов.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("/ping", ping)
+	rootRoutes := http.NewServeMux()
+	rootRoutes.HandleFunc("/ping", ping)
 
 	routes := http.NewServeMux()
 	routes.HandleFunc("GET /transactions", h.listTransactions)
@@ -28,7 +29,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	routes.HandleFunc("PUT /budgets", notImplemented)
 	routes.HandleFunc("GET /reports/summary", h.reportSummary)
 
-	mux.Handle("/api/", http.StripPrefix("/api", routes))
+	rootRoutes.Handle("/api/", http.StripPrefix("/api", routes))
+	mux.Handle("/", TimeoutMiddleware(rootRoutes))
 }
 
 func notImplemented(w http.ResponseWriter, r *http.Request) {

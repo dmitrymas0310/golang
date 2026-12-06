@@ -15,19 +15,24 @@ type budgetServiceStub struct {
 	list func(context.Context) ([]ledger.Budget, error)
 }
 
+type requestContextKey struct{}
+
 func (s budgetServiceStub) ListBudgets(ctx context.Context) ([]ledger.Budget, error) {
 	return s.list(ctx)
 }
 
 func TestInjectedServiceReceivesRequestContext(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), requestContextKey{}, "request value"))
 	defer cancel()
 	for _, category := range []string{"Food", "Transport"} {
 		t.Run(category, func(t *testing.T) {
 			application := budgetServiceStub{list: func(got context.Context) ([]ledger.Budget, error) {
-				if got != ctx {
-					t.Fatal("handler did not pass request context")
+				if got.Value(requestContextKey{}) != ctx.Value(requestContextKey{}) {
+					t.Fatal("handler lost a value from the parent request context")
+				}
+				if _, ok := got.Deadline(); !ok {
+					t.Fatal("service context does not have the request deadline")
 				}
 				return []ledger.Budget{{Category: category, Limit: 100}}, nil
 			}}

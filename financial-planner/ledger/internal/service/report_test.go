@@ -11,10 +11,17 @@ import (
 	"ledger/internal/service"
 )
 
-type reportRepositoryStub func(context.Context, string, string) ([]domain.ReportSummary, error)
+type reportRepositoryStub struct {
+	categories func(context.Context, string, string) ([]string, error)
+	sum        func(context.Context, string, string, string) (float64, error)
+}
 
-func (s reportRepositoryStub) Summary(ctx context.Context, from, to string) ([]domain.ReportSummary, error) {
-	return s(ctx, from, to)
+func (s reportRepositoryStub) Categories(ctx context.Context, from, to string) ([]string, error) {
+	return s.categories(ctx, from, to)
+}
+
+func (s reportRepositoryStub) SumByCategory(ctx context.Context, category, from, to string) (float64, error) {
+	return s.sum(ctx, category, from, to)
 }
 
 type reportCacheStub struct {
@@ -63,16 +70,24 @@ func TestReportServiceUsesContracts(t *testing.T) {
 			if tt.empty {
 				expected = []domain.ReportSummary{}
 			}
-			repository := reportRepositoryStub(func(got context.Context, from, to string) ([]domain.ReportSummary, error) {
-				read = true
-				if got != ctx || from != "2026-01-01" || to != "2026-01-31" {
-					t.Fatalf("unexpected repository context or interval: %q, %q", from, to)
-				}
-				if tt.empty {
-					return nil, tt.repositoryErr
-				}
-				return want, tt.repositoryErr
-			})
+			repository := reportRepositoryStub{
+				categories: func(got context.Context, from, to string) ([]string, error) {
+					read = true
+					if got != ctx || from != "2026-01-01" || to != "2026-01-31" {
+						t.Errorf("unexpected repository context or interval: %q, %q", from, to)
+					}
+					if tt.empty {
+						return nil, tt.repositoryErr
+					}
+					return []string{"Food"}, tt.repositoryErr
+				},
+				sum: func(got context.Context, category, from, to string) (float64, error) {
+					if category != "Food" || from != "2026-01-01" || to != "2026-01-31" || got.Done() == nil {
+						t.Errorf("unexpected category sum arguments: %q, %q, %q", category, from, to)
+					}
+					return 12.5, nil
+				},
+			}
 			cache := reportCacheStub{
 				get: func(got context.Context, key string) ([]byte, bool, error) {
 					if got != ctx || key != "report:summary:2026-01-01:2026-01-31" {

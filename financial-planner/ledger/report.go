@@ -23,10 +23,18 @@ func GetReportSummary(ctx context.Context, from, to string) ([]ReportSummary, er
 // валидация диапазона и попадание в кеш не требуют инициализированной БД.
 type legacyReportRepository struct{}
 
-func (legacyReportRepository) Summary(ctx context.Context, from, to string) ([]domain.ReportSummary, error) {
+func (legacyReportRepository) Categories(ctx context.Context, from, to string) ([]string, error) {
 	connection, err := database()
 	if err != nil {
 		return nil, err
 	}
-	return pg.NewReportRepository(connection).Summary(ctx, from, to)
+	return pg.NewReportRepository(connection).Categories(ctx, from, to)
+}
+
+func (legacyReportRepository) SumByCategory(ctx context.Context, category, from, to string) (float64, error) {
+	connection, err := database()
+	if err != nil {
+		return 0, err
+	}
+	return pg.NewReportRepository(connection).SumByCategory(ctx, category, from, to)
 }

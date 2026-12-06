@@ -89,7 +89,7 @@ func TestReportPostgreSQL(t *testing.T) {
 			case "redis_unavailable":
 				server.Close()
 			case "sql_error":
-				if _, err := ledger.DB.Exec(`DROP TABLE expenses`); err != nil {
+				if _, err := ledger.DB.ExecContext(t.Context(), `DROP TABLE expenses`); err != nil {
 					t.Fatal(err)
 				}
 			}

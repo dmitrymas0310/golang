@@ -36,12 +36,15 @@ func (s contractService) GetReportSummary(ctx context.Context, from, to string) 
 
 func TestHandlerDTOsAndRequestContext(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), requestContextKey{}, "contract request"))
 	defer cancel()
 	checkContext := func(t *testing.T, got context.Context) {
 		t.Helper()
-		if got != ctx {
-			t.Fatal("handler did not pass the HTTP request context")
+		if got.Value(requestContextKey{}) != ctx.Value(requestContextKey{}) {
+			t.Fatal("handler lost a value from the parent request context")
+		}
+		if _, ok := got.Deadline(); !ok {
+			t.Fatal("service context does not have the request deadline")
 		}
 	}
 	t.Run("create budget", func(t *testing.T) {
@@ -96,7 +99,7 @@ func TestHandlerDTOsAndRequestContext(t *testing.T) {
 			return []ledger.ReportSummary{{Category: "Food", Total: 10}}, nil
 		}}
 		assertContract(t, application, ctx, http.MethodGet, "/api/reports/summary?from=2026-11-01&to=2026-11-30", "", http.StatusOK,
-			`[{"category":"Food","total":10}]`)
+			`{"Food":10}`)
 	})
 	t.Run("empty collections", func(t *testing.T) {
 		application := contractService{
@@ -163,9 +166,13 @@ func TestHandlerServiceErrorContracts(t *testing.T) {
 			inputError{"transaction amount must be greater than zero"}, 400, `{"error":"transaction amount must be greater than zero"}`},
 		{"budget exceeded", http.MethodPost, "/api/transactions", `{"amount":10,"category":"Food","date":"2026-11-02"}`,
 			fmt.Errorf("add transaction: %w", ledger.ErrBudgetExceeded), 409, `{"error":"budget exceeded"}`},
-		{"report range", http.MethodGet, "/api/reports/summary?from=bad", "",
+		{"Ledger report range error", http.MethodGet, "/api/reports/summary?from=2026-11-01&to=2026-11-30", "",
 			fmt.Errorf("%w: from must have format YYYY-MM-DD", ledger.ErrInvalidReportRange), 400,
 			`{"error":"invalid report date range: from must have format YYYY-MM-DD"}`},
+		{"report canceled", http.MethodGet, "/api/reports/summary?from=2026-11-01&to=2026-11-30", "",
+			fmt.Errorf("report worker: %w", context.Canceled), 504, `{"error":"request canceled"}`},
+		{"report deadline", http.MethodGet, "/api/reports/summary?from=2026-11-01&to=2026-11-30", "",
+			fmt.Errorf("report worker: %w", context.DeadlineExceeded), 504, `{"error":"request timed out"}`},
 		{"budget storage", http.MethodPost, "/api/budgets", `{"category":"Food","limit":100}`,
 			storageErr, 500, `{"error":"internal server error"}`},
 		{"transaction storage", http.MethodPost, "/api/transactions", `{"amount":10,"category":"Food","date":"2026-11-02"}`,
