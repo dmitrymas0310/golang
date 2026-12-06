@@ -1,18 +1,32 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+
+	"ledger"
+)
+
+// Handler обслуживает HTTP API через переданный интерфейс приложения.
+type Handler struct {
+	service ledger.Service
+}
+
+// NewHandler создаёт HTTP-обработчики. Сервис должен быть инициализирован вызывающим кодом.
+func NewHandler(application ledger.Service) *Handler {
+	return &Handler{service: application}
+}
 
 // RegisterRoutes подключает HTTP API с общим префиксом /api.
-func RegisterRoutes(mux *http.ServeMux) {
+func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/ping", ping)
 
 	routes := http.NewServeMux()
-	routes.HandleFunc("GET /transactions", listTransactions)
-	routes.HandleFunc("POST /transactions", createTransaction)
-	routes.HandleFunc("GET /budgets", listBudgets)
-	routes.HandleFunc("POST /budgets", createBudget)
+	routes.HandleFunc("GET /transactions", h.listTransactions)
+	routes.HandleFunc("POST /transactions", h.createTransaction)
+	routes.HandleFunc("GET /budgets", h.listBudgets)
+	routes.HandleFunc("POST /budgets", h.createBudget)
 	routes.HandleFunc("PUT /budgets", notImplemented)
-	routes.HandleFunc("GET /reports/summary", reportSummary)
+	routes.HandleFunc("GET /reports/summary", h.reportSummary)
 
 	mux.Handle("/api/", http.StripPrefix("/api", routes))
 }

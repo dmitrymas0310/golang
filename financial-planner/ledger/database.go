@@ -10,20 +10,23 @@ import (
 	"ledger/internal/db"
 )
 
-// DB инициализируется один раз при старте каждого сервиса через InitDB.
+// DB оставлен для совместимости пакетных функций и старых тестов.
+// Deprecated: новые клиенты используют Open и возвращённый интерфейс Service.
 var DB *sql.DB
 
 var ErrDatabaseNotInitialized = errors.New("ledger database is not initialized")
 
 const databaseTimeout = 5 * time.Second
 
+// InitDB инициализирует глобальные ресурсы старого API.
+// Deprecated: используйте Open, возвращающий сервис и функцию закрытия ресурсов.
 func InitDB(ctx context.Context) error {
 	connection, err := db.Open(ctx)
 	if err != nil {
 		return err
 	}
 	DB = connection
-	// Кеш инициализируется прозрачно и для существующего Gateway.
+	// Кеш пакетного API не используется экземплярами, созданными Open.
 	if err := InitCache(ctx); err != nil {
 		log.Printf("Redis cache unavailable; reports will use PostgreSQL: %v", err)
 	}

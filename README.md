@@ -4,6 +4,8 @@
 
 Отдельные инструкции: [Ledger](financial-planner/ledger/README.md), [Gateway](financial-planner/gateway/README.md). Они включают создание БД, миграции Goose и запуск с PostgreSQL/Redis.
 
+Новая [структура каталогов и слоёв](financial-planner/README.md#структура-и-слои) включает домен, сервис и PostgreSQL-репозитории. Gateway получает готовый `ledger.Service` через `ledger.Open(ctx)`, передаёт его в `api.NewHandler` и освобождает ресурсы через `defer closeFn()`.
+
 ## Запуск
 
 Нужен Go 1.27.0. Выполните из корня репозитория:
@@ -33,7 +35,7 @@ go run .
 
 Бюджет принимается с полями `category`, `limit`. Категория должна быть непустой, лимит — положительным. Ответ содержит `category`, `limit`, `period`; период не задаётся этим запросом и остаётся пустой строкой.
 
-Бюджет сохраняется через UPSERT по категории, список сортируется по категории. Для категории без бюджета расходы разрешены без лимита. Проверка лимита и вставка выполняются в одной SQL-транзакции с блокировкой строки бюджета, денежное сравнение — через `NUMERIC`.
+Бюджет сохраняется через UPSERT по категории, список сортируется по категории. Для категории без бюджета расходы разрешены без лимита. Проверка лимита и вставка выполняются в одной SQL-транзакции с блокировкой строки бюджета, денежное сравнение выполняется сервисом через десятичные представления значений (`math/big.Rat`), хранение — в `NUMERIC`.
 
 Статусы ошибок: `400` — некорректный JSON или валидация, `409` — превышение бюджета, `500` — внутренняя ошибка. Неизвестные пути возвращают `404`, неподдерживаемые методы — `405`.
 
@@ -116,7 +118,9 @@ goose -version
 
 ```bash
 export DATABASE_URL='postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable'
-goose -dir financial-planner/ledger/migrations validate
+for migration_file in financial-planner/ledger/migrations/*.sql; do
+  goose -dir "$migration_file" validate
+done
 goose -dir financial-planner/ledger/migrations postgres "$DATABASE_URL" up
 goose -dir financial-planner/ledger/migrations postgres "$DATABASE_URL" status
 ```
@@ -137,7 +141,7 @@ goose -dir financial-planner/ledger/migrations postgres "$DATABASE_URL" down-to 
 
 ## Подключение Ledger к PostgreSQL
 
-`ledger.InitDB` использует `ledger/internal/db`: вызывает `sql.Open("pgx", dsn)` и `PingContext` с таймаутом 5 секунд. Пул доступен как `ledger.DB` и закрывается при завершении сервиса. Успешное подключение логируется, при ошибке сервис завершает запуск с ненулевым кодом.
+Фабрика `ledger.Open(ctx)` читает окружение через `ledger/internal/db`, вызывает `sql.Open("pgx", dsn)` и `PingContext(ctx)`, собирает репозитории и сервис. Gateway и CLI передают стартовый контекст с таймаутом 5 секунд. Фабрика возвращает `(service, closeFn, err)`; после успеха вызывается `defer closeFn()`. Gateway передаёт готовый `ledger.Service` в HTTP-обработчики и не обращается к БД напрямую. При ошибке запуска процесс логирует её и завершается с ненулевым кодом. Миграции фабрика не запускает.
 
 Приоритет имеет непустой `DATABASE_URL`. Если его нет, DSN собирается из переменных `DB_HOST` (`localhost`), `DB_PORT` (`5432`), `DB_USER` (`postgres`), `DB_PASS` (`postgres`, если переменная не задана), `DB_NAME` (`cashapp`) с `sslmode=disable`. Явно пустой `DB_PASS` сохраняется. Для других настроек SSL используйте полный `DATABASE_URL`.
 
@@ -168,12 +172,12 @@ docker run -p 127.0.0.1:6379:6379 --name cashcraft-redis -d redis:7-alpine
 docker exec cashcraft-redis redis-cli PING
 ```
 
-Пакет `ledger/internal/cache` использует официальный клиент `github.com/redis/go-redis/v9`. Конфигурация читается из `REDIS_ADDR` (по умолчанию `localhost:6379`), `REDIS_DB` (`0`, неотрицательное целое), `REDIS_PASSWORD` (пустая строка). `ledger.InitDB(ctx)` автоматически подключает кеш и логирует успешный `PING`, поэтому код Gateway менять не нужно. При недоступном Redis сервис продолжает использовать PostgreSQL.
+Пакет `ledger/internal/cache` использует официальный клиент `github.com/redis/go-redis/v9`. Конфигурация читается из `REDIS_ADDR` (по умолчанию `localhost:6379`), `REDIS_DB` (`0`, неотрицательное целое), `REDIS_PASSWORD` (пустая строка). `ledger.Open(ctx)` создаёт отдельный клиент кеша приложения и логирует успешный `PING`; возвращённая `closeFn` освобождает PostgreSQL и Redis. При недоступном Redis сервис продолжает использовать PostgreSQL.
 
-`ledger.GetReportSummary(ctx, from, to) ([]ledger.ReportSummary, error)` принимает даты `YYYY-MM-DD`, включая обе границы. SQL-запрос суммирует расходы по категориям и сортирует результат по категории. Каждый элемент содержит `category` и `total`:
+`service.GetReportSummary(ctx, from, to) ([]ledger.ReportSummary, error)` для сервиса, возвращённого `ledger.Open` принимает даты `YYYY-MM-DD`, включая обе границы. SQL-запрос суммирует расходы по категориям и сортирует результат по категории. Каждый элемент содержит `category` и `total`:
 
 ```go
-summary, err := ledger.GetReportSummary(ctx, "2026-11-01", "2026-11-30")
+summary, err := application.GetReportSummary(ctx, "2026-11-01", "2026-11-30")
 ```
 
 ```json

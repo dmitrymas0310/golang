@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -9,8 +10,8 @@ import (
 	"ledger"
 )
 
-func listBudgets(w http.ResponseWriter, r *http.Request) {
-	budgets, err := ledger.ListBudgets()
+func (h *Handler) listBudgets(w http.ResponseWriter, r *http.Request) {
+	budgets, err := h.service.ListBudgets(r.Context())
 	if err != nil {
 		log.Printf("failed to list budgets: %v", err)
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal server error"})
@@ -23,7 +24,7 @@ func listBudgets(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
-func createBudget(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) createBudget(w http.ResponseWriter, r *http.Request) {
 	var request CreateBudgetRequest
 	decoder := json.NewDecoder(r.Body)
 	if err := decoder.Decode(&request); err != nil {
@@ -36,12 +37,11 @@ func createBudget(w http.ResponseWriter, r *http.Request) {
 	}
 
 	budget := request.ToDomain()
-	if err := budget.Validate(); err != nil {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
-		return
-	}
-
-	if err := ledger.SetBudget(budget); err != nil {
+	if err := h.service.SetBudget(r.Context(), budget); err != nil {
+		if errors.Is(err, ledger.ErrValidation) {
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
+			return
+		}
 		log.Printf("failed to set budget: %v", err)
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal server error"})
 		return

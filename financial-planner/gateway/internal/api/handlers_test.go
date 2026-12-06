@@ -24,11 +24,8 @@ func TestHandlers(t *testing.T) {
 }
 
 func testDatabaseUnavailable(t *testing.T) {
-	previous := ledger.DB
-	ledger.DB = nil
-	t.Cleanup(func() { ledger.DB = previous })
 	mux := http.NewServeMux()
-	api.RegisterRoutes(mux)
+	api.NewHandler(testutil.UnavailableService(t)).RegisterRoutes(mux)
 	handler := api.JSONMiddleware(mux)
 	for _, tt := range []struct{ method, path, body string }{
 		{http.MethodGet, "/api/budgets", ""},
@@ -47,11 +44,16 @@ func testDatabaseUnavailable(t *testing.T) {
 // Сценарии выполняются последовательно; каждый получает отдельную схему PostgreSQL.
 func newTestHandler(t *testing.T) http.Handler {
 	t.Helper()
-	testutil.Database(t)
+	handler, _ := newTestApplication(t)
+	return handler
+}
 
+func newTestApplication(t *testing.T) (http.Handler, ledger.Service) {
+	t.Helper()
+	application := testutil.Service(t)
 	mux := http.NewServeMux()
-	api.RegisterRoutes(mux)
-	return api.LoggingMiddleware(api.JSONMiddleware(mux))
+	api.NewHandler(application).RegisterRoutes(mux)
+	return api.LoggingMiddleware(api.JSONMiddleware(mux)), application
 }
 
 func testHandlersEmptyCollections(t *testing.T) {

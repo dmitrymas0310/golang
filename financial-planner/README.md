@@ -7,6 +7,43 @@
 
 Пошаговые инструкции находятся в [README Ledger](ledger/README.md) и [README Gateway](gateway/README.md): создание БД, Goose, переменные PostgreSQL/Redis и проверка API.
 
+## Структура и слои
+
+```text
+financial-planner/
+├── gateway/
+│   ├── main.go                 # запуск приложения и HTTP-сервера
+│   └── internal/api/           # обработчики, DTO, маршруты и middleware
+└── ledger/
+    ├── app.go, service.go      # фабрика, сборка зависимостей, публичный Service
+    ├── internal/domain/       # сущности, валидация, ошибки и контракты репозиториев
+    ├── internal/service/      # бизнес-правила бюджетов, расходов и отчётов
+    ├── internal/repository/pg/ # реализации репозиториев на PostgreSQL
+    ├── internal/db/           # конфигурация из окружения и подключение к БД
+    ├── internal/cache/        # клиент Redis
+    ├── migrations/            # SQL-миграции Goose
+    └── cmd/ledger/            # консольная точка входа
+```
+
+Сервис и репозитории зависят от доменных контрактов. Фабрика связывает конкретные реализации; Gateway получает интерфейс `ledger.Service` и передаёт его в конструктор обработчиков. DTO и HTTP-контракты остаются в Gateway.
+
+Инициализация в `gateway/main.go`, внутри `run`:
+
+```go
+ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+application, closeFn, err := ledger.Open(ctx)
+cancel()
+if err != nil {
+    return fmt.Errorf("Gateway Ledger initialization failed: %w", err)
+}
+defer closeFn()
+
+mux := http.NewServeMux()
+api.NewHandler(application).RegisterRoutes(mux)
+```
+
+`ledger.Open` читает окружение, открывает и проверяет БД через `PingContext(ctx)`, создаёт репозитории, сервис и необязательный кеш Redis. `closeFn` освобождает ресурсы. Миграции выполняются отдельно до запуска; обработчики вызывают методы сервиса с `r.Context()`.
+
 ## Требования
 
 - установлен Go версии, указанной в файлах `go.mod`;
@@ -22,7 +59,7 @@ go version
 
 Перейдите в каталог сервиса и запустите его:
 
-Перед запуском примените миграции и задайте `DATABASE_URL` в этом терминале (см. раздел «Миграции PostgreSQL»). Gateway использует те же функции Ledger и ту же БД.
+Перед запуском примените миграции и задайте `DATABASE_URL` в этом терминале (см. раздел «Миграции PostgreSQL»). Gateway получает готовый интерфейс `ledger.Service` через `ledger.Open(ctx)` и передаёт его HTTP-обработчикам.
 
 ```bash
 cd financial-planner/gateway
@@ -211,7 +248,9 @@ goose -version
 
 ```bash
 export DATABASE_URL='postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable'
-goose -dir financial-planner/ledger/migrations validate
+for migration_file in financial-planner/ledger/migrations/*.sql; do
+  goose -dir "$migration_file" validate
+done
 goose -dir financial-planner/ledger/migrations postgres "$DATABASE_URL" up
 goose -dir financial-planner/ledger/migrations postgres "$DATABASE_URL" status
 ```
@@ -228,7 +267,7 @@ goose -dir financial-planner/ledger/migrations postgres "$DATABASE_URL" down
 goose -dir financial-planner/ledger/migrations postgres "$DATABASE_URL" down-to 0
 ```
 
-Откат удаляет таблицы вместе с данными. `ledger.InitDB` использует `ledger/internal/db`, проверенный `*sql.DB` доступен как `ledger.DB`. Автоматическое применение миграций при старте не выполняется.
+Откат удаляет таблицы вместе с данными. `ledger.Open(ctx)` читает конфигурацию через `ledger/internal/db`, проверяет подключение и возвращает `(service, closeFn, err)`. Gateway использует `defer closeFn()` и передаёт сервис в обработчики; SQL и репозитории остаются внутри Ledger. Автоматическое применение миграций при старте не выполняется.
 
 ### Настройка подключения и порядок запуска
 
@@ -260,7 +299,7 @@ go run .
 
 Переменные окружения задавайте в обоих терминалах сервисов; `.env` автоматически не загружается. Контракты HTTP сохраняются. Ошибки чтения и записи БД возвращаются из Ledger, а Gateway отвечает `500` в прежнем JSON-формате.
 
-`SetBudget` выполняет UPSERT по категории. `CreateTransaction` проверяет бюджет и вставляет расход в одной SQL-транзакции с `FOR UPDATE` на строке бюджета; одновременные расходы одной категории последовательно проверяют лимит. Сравнение денежных сумм выполняется в PostgreSQL как `NUMERIC`. Для категории без бюджета вставка разрешена.
+`SetBudget` выполняет UPSERT по категории. `CreateTransaction` проверяет бюджет и вставляет расход в одной SQL-транзакции с `FOR UPDATE` на строке бюджета; одновременные расходы одной категории последовательно проверяют лимит. Сравнение денежных сумм выполняется в сервисе через десятичные представления (`math/big.Rat`), а хранятся суммы в `NUMERIC`. Для категории без бюджета вставка разрешена.
 
 ## Redis-кеш отчётов
 
@@ -279,12 +318,12 @@ docker exec cashcraft-redis redis-cli PING
 | `REDIS_DB` | `0`, целое неотрицательное число |
 | `REDIS_PASSWORD` | пустая строка |
 
-Настройка выполняется в `ledger/internal/cache` через официальный `github.com/redis/go-redis/v9`. `ledger.InitDB(ctx)` также подключает Redis, поэтому существующий Gateway получает кеш без изменений обработчиков. После успешного `PING` выводится `Redis connected: addr=... db=...`. CLI Ledger закрывает клиент через `CloseCache()` при завершении.
+Настройка выполняется в `ledger/internal/cache` через официальный `github.com/redis/go-redis/v9`. `ledger.Open(ctx)` также создаёт отдельный клиент Redis для приложения. После успешного `PING` выводится `Redis connected: addr=... db=...`. Возвращённая `closeFn` закрывает Redis и PostgreSQL; Gateway и CLI вызывают её через `defer`.
 
 Функция `GetReportSummary(ctx, from, to)` принимает две строки `YYYY-MM-DD` и возвращает `([]ReportSummary, error)`. Она агрегирует `SUM(amount) GROUP BY category` по включённому интервалу дат, сортируя строки по категории:
 
 ```go
-summary, err := ledger.GetReportSummary(ctx, "2026-11-01", "2026-11-30")
+summary, err := application.GetReportSummary(ctx, "2026-11-01", "2026-11-30")
 ```
 
 Пример результата в JSON:
@@ -339,3 +378,9 @@ go tool cover -func=cover.out
 Итоги по модулям взяты из `go tool cover -func=cover.out` и учитывают точки входа `main`, покрытые на 0%. Значения по отдельным пакетам выводит `go test`.
 
 Для подробного дерева сценариев запустите `go test -v ./...`, для проверки гонок и изоляции — `go test -race -shuffle=on -count=3 ./...` в каждом модуле. Независимые unit-тесты выполняются параллельно; сценарии с общим указателем `ledger.DB` остаются последовательными и используют отдельные тестовые схемы.
+
+## Проверка после рефакторинга под чистую архитектуру
+
+6 декабря 2026 года оба модуля проверены с отдельной PostgreSQL 18: `go test -race -shuffle=on -count=3 -coverprofile=cover.out ./...`. Все три прогона завершились успешно, SQL- и HTTP-интеграционные тесты выполнялись без пропусков. Исправления импортов не потребовались.
+
+На запущенном Gateway с PostgreSQL 18 и Redis 7 выполнены 29 cURL-проверок: создание и чтение данных, обновление бюджета, отклонение превышения лимита без записи расхода, ошибки JSON и валидации, ответы `404`/`405`/`501`, а также `500` при отключённой БД. Проверены JSON-тела и `Content-Type`, передача `Allow` для `405`, cache miss/hit и TTL отчёта 30 секунд. HTTP-контракты сохранены. Временный Gateway и тестовые контейнеры после проверки остановлены.

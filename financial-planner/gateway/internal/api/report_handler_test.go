@@ -1,7 +1,6 @@
 package api_test
 
 import (
-	"context"
 	"net/http"
 	"testing"
 	"time"
@@ -10,18 +9,15 @@ import (
 
 	"gateway/internal/api"
 	"ledger"
+	"ledger/testutil"
 )
 
 func testReportHandlers(t *testing.T) {
-	handler := newTestHandler(t)
 	server := miniredis.RunT(t)
 	t.Setenv("REDIS_ADDR", server.Addr())
 	t.Setenv("REDIS_DB", "0")
 	t.Setenv("REDIS_PASSWORD", "")
-	if err := ledger.InitCache(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { ledger.CloseCache() })
+	handler := newTestHandler(t)
 	assertHTTPJSON(t, handler, http.MethodPost, "/api/transactions",
 		`{"amount":450,"category":"еда","date":"2025-09-10"}`, http.StatusCreated,
 		`{"id":1,"amount":450,"category":"еда","description":"","date":"2025-09-10"}`)
@@ -56,7 +52,7 @@ func TestReportHandlerInvalidRange(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			mux := http.NewServeMux()
-			api.RegisterRoutes(mux)
+			api.NewHandler(testutil.UnavailableService(t)).RegisterRoutes(mux)
 			assertHTTPJSON(t, api.JSONMiddleware(mux), http.MethodGet, tt.path, "", http.StatusBadRequest, tt.want)
 		})
 	}

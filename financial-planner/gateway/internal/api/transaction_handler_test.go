@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -46,16 +47,16 @@ func testCreateTransaction(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			handler := newTestHandler(t)
-			if err := ledger.SetBudget(ledger.Budget{Category: category, Limit: 100}); err != nil {
+			handler, application := newTestApplication(t)
+			if err := application.SetBudget(context.Background(), ledger.Budget{Category: category, Limit: 100}); err != nil {
 				t.Fatal(err)
 			}
 			if tt.status == http.StatusConflict {
-				if err := ledger.AddTransaction(ledger.Transaction{Amount: 100, Category: category, Date: "2026-10-01"}); err != nil {
+				if _, err := application.AddTransaction(context.Background(), ledger.Transaction{Amount: 100, Category: category, Date: "2026-10-01"}); err != nil {
 					t.Fatal(err)
 				}
 			}
-			before, err := ledger.ListTransactions()
+			before, err := application.ListTransactions(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -75,7 +76,7 @@ func testCreateTransaction(t *testing.T) {
 			}
 			assertJSON(t, body, tt.want)
 
-			stored, err := ledger.ListTransactions()
+			stored, err := application.ListTransactions(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -92,9 +93,9 @@ func testCreateTransaction(t *testing.T) {
 }
 
 func testConcurrentTransactionsRespectBudget(t *testing.T) {
-	handler := newTestHandler(t)
+	handler, application := newTestApplication(t)
 	const category = "Food"
-	if err := ledger.SetBudget(ledger.Budget{Category: category, Limit: 100}); err != nil {
+	if err := application.SetBudget(context.Background(), ledger.Budget{Category: category, Limit: 100}); err != nil {
 		t.Fatal(err)
 	}
 	body := fmt.Sprintf(`{"amount":10,"category":%q,"date":"2026-10-01"}`, category)

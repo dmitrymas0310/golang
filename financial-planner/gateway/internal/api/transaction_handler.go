@@ -10,8 +10,8 @@ import (
 	"ledger"
 )
 
-func listTransactions(w http.ResponseWriter, r *http.Request) {
-	transactions, err := ledger.ListTransactions()
+func (h *Handler) listTransactions(w http.ResponseWriter, r *http.Request) {
+	transactions, err := h.service.ListTransactions(r.Context())
 	if err != nil {
 		log.Printf("failed to list transactions: %v", err)
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal server error"})
@@ -24,7 +24,7 @@ func listTransactions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
-func createTransaction(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) createTransaction(w http.ResponseWriter, r *http.Request) {
 	var request CreateTransactionRequest
 	decoder := json.NewDecoder(r.Body)
 	if err := decoder.Decode(&request); err != nil {
@@ -37,13 +37,12 @@ func createTransaction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tx := request.ToDomain()
-	if err := tx.Validate(); err != nil {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
-		return
-	}
-
-	created, err := ledger.CreateTransaction(tx)
+	created, err := h.service.AddTransaction(r.Context(), tx)
 	if err != nil {
+		if errors.Is(err, ledger.ErrValidation) {
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
+			return
+		}
 		if errors.Is(err, ledger.ErrBudgetExceeded) {
 			writeJSON(w, http.StatusConflict, errorResponse{Error: "budget exceeded"})
 			return

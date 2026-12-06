@@ -8,9 +8,9 @@ import (
 	"ledger"
 )
 
-func reportSummary(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) reportSummary(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
-	summary, err := ledger.GetReportSummary(r.Context(), query.Get("from"), query.Get("to"))
+	summary, err := h.service.GetReportSummary(r.Context(), query.Get("from"), query.Get("to"))
 	if err != nil {
 		if errors.Is(err, ledger.ErrInvalidReportRange) {
 			writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})

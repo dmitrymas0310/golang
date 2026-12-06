@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"time"
@@ -11,17 +12,23 @@ import (
 )
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	err := ledger.InitDB(ctx)
+	application, closeFn, err := ledger.Open(ctx)
 	cancel()
 	if err != nil {
-		log.Fatalf("Gateway database connection failed: %v", err)
+		return fmt.Errorf("Gateway Ledger initialization failed: %w", err)
 	}
-	defer ledger.DB.Close()
-	log.Println("Gateway connected to PostgreSQL")
+	defer closeFn()
+	log.Println("Gateway Ledger service initialized")
 
 	mux := http.NewServeMux()
-	api.RegisterRoutes(mux)
+	api.NewHandler(application).RegisterRoutes(mux)
 
 	addr := ":8080"
 
@@ -29,6 +36,7 @@ func main() {
 
 	handler := api.LoggingMiddleware(api.JSONMiddleware(mux))
 	if err := http.ListenAndServe(addr, handler); err != nil {
-		log.Fatalf("failed to start server: %v", err)
+		return fmt.Errorf("Gateway HTTP server failed: %w", err)
 	}
+	return nil
 }
