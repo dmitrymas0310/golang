@@ -169,12 +169,17 @@ func (s *cancellationService) GetReportSummary(ctx context.Context, _, _ string)
 	return nil, s.wait(ctx)
 }
 
+func (s *cancellationService) ImportTransactions(ctx context.Context, _ []ledger.Transaction, _ int) (ledger.BulkImportResult, error) {
+	return ledger.BulkImportResult{}, s.wait(ctx)
+}
+
 func TestRegisteredAPIRoutesPropagateCancellation(t *testing.T) {
 	for _, tt := range []struct{ method, path, body string }{
 		{http.MethodGet, "/api/budgets", ""},
 		{http.MethodPost, "/api/budgets", `{"category":"Food","limit":100}`},
 		{http.MethodGet, "/api/transactions", ""},
 		{http.MethodPost, "/api/transactions", `{"amount":10,"category":"Food","date":"2026-11-02"}`},
+		{http.MethodPost, "/api/transactions/bulk", `[{"amount":10,"category":"Food","date":"2026-11-02"}]`},
 		{http.MethodGet, "/api/reports/summary?from=2026-11-01&to=2026-11-30", ""},
 	} {
 		t.Run(tt.method+" "+tt.path, func(t *testing.T) {

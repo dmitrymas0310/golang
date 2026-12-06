@@ -106,6 +106,8 @@ func checkGatewayFacade(t *testing.T, path string, file *ast.File) {
 	allowed := map[string]bool{
 		"Open": true, "Service": true,
 		"Budget": true, "Transaction": true, "ReportSummary": true,
+		"BulkImportResult": true, "BulkImportError": true,
+		"DefaultImportWorkers": true, "MaxImportWorkers": true,
 		"ErrValidation": true, "ErrBudgetExceeded": true, "ErrInvalidReportRange": true,
 	}
 	ast.Inspect(file, func(node ast.Node) bool {

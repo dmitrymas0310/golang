@@ -144,6 +144,11 @@ func (s *failingService) GetReportSummary(context.Context, string, string) ([]le
 	return nil, s.err
 }
 
+func (s *failingService) ImportTransactions(context.Context, []ledger.Transaction, int) (ledger.BulkImportResult, error) {
+	s.calls++
+	return ledger.BulkImportResult{}, s.err
+}
+
 type inputError struct {
 	message string
 }

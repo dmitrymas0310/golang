@@ -24,6 +24,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	routes := http.NewServeMux()
 	routes.HandleFunc("GET /transactions", h.listTransactions)
 	routes.HandleFunc("POST /transactions", h.createTransaction)
+	routes.HandleFunc("POST /transactions/bulk", h.importTransactions)
 	routes.HandleFunc("GET /budgets", h.listBudgets)
 	routes.HandleFunc("POST /budgets", h.createBudget)
 	routes.HandleFunc("PUT /budgets", notImplemented)

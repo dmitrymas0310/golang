@@ -26,12 +26,15 @@ go run .
 | GET | `/ping` | `200`, `{"message":"pong"}` |
 | GET | `/api/transactions` | `200`, массив `TransactionResponse`, без записей — `[]` |
 | POST | `/api/transactions` | `201`, созданный `TransactionResponse` |
+| POST | `/api/transactions/bulk?workers=4` | `200`, сводка импорта JSON-массива: `accepted`, `rejected`, `errors` |
 | GET | `/api/budgets` | `200`, массив `BudgetResponse`, без записей — `[]` |
 | POST | `/api/budgets` | `201`, сохранённый `BudgetResponse`; бюджет той же категории заменяется |
 | GET | `/api/reports/summary?from=YYYY-MM-DD&to=YYYY-MM-DD` | `200`, суммы по категориям, Redis TTL 30 секунд |
 | PUT | `/api/budgets` | Заглушка, `501 Not Implemented` |
 
 Транзакция принимается с полями `amount`, `category`, `description`, `date`. Сумма должна быть положительной, категория — непустой, дата — строкой `YYYY-MM-DD`. Ответ содержит сгенерированный PostgreSQL `id` и остальные поля. Список транзакций сортируется по дате и ID по убыванию.
+
+Для [пакетного импорта](financial-planner/gateway/README.md#пакетный-импорт-транзакций) передайте массив таких объектов в `/api/transactions/bulk`. По умолчанию работают 4 воркера; `?workers=N` принимает значения от 1 до 32. Ответ содержит числа принятых и отклонённых записей и ошибки с индексами исходного массива, начиная с нуля.
 
 Бюджет принимается с полями `category`, `limit`. Категория должна быть непустой, лимит — положительным. Ответ содержит `category`, `limit`, `period`; период не задаётся этим запросом и остаётся пустой строкой.
 
@@ -128,6 +131,46 @@ curl -i -X POST http://localhost:8080/api/transactions \
 ```
 
 Данные сохраняются в PostgreSQL между перезапусками сервисов. Ledger и Gateway используют общую БД при одинаковом DSN. CLI Ledger читает существующие бюджеты и расходы и выводит их в консоль; демонстрационные записи и `budgets.json` автоматически не загружаются.
+
+## Пакетный импорт транзакций
+
+`POST /api/transactions/bulk` принимает JSON-массив транзакций с теми же полями, что одиночный POST: обязательные `amount` (положительное число), `category` (непустая строка), `date` (`YYYY-MM-DD`) и необязательное `description` (строка).
+
+Необязательный query-параметр `workers` задаёт число воркеров: **4 по умолчанию**, допустимый диапазон — **1–32**. Фактически запускается не больше воркеров, чем элементов массива. Значения определены в `DefaultImportWorkers` и `MaxImportWorkers` в [Ledger](financial-planner/ledger/internal/service/import.go).
+
+Пример для категории «импорт», для которой не установлен бюджет:
+
+```bash
+curl -i -X POST 'http://localhost:8080/api/transactions/bulk?workers=4' \
+  -H 'Content-Type: application/json' \
+  -d '[
+    {"amount":450,"category":"импорт","description":"ланч","date":"2026-11-02"},
+    {"amount":0,"category":"импорт","date":"2026-11-02"}
+  ]'
+```
+
+Ответ:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+
+{"accepted":1,"rejected":1,"errors":[{"index":1,"error":"transaction amount must be greater than zero"}]}
+```
+
+`accepted` — число сохранённых записей, `rejected` — число отклонённых, `errors` — все ошибки с индексом исходного элемента (с нуля) и сообщением. Ошибки сортируются по индексу; без ошибок возвращается `[]`. Завершённый импорт возвращает **200 OK**, даже если отклонены все элементы; `accepted + rejected` равно размеру входного массива.
+
+Пример с числом воркеров по умолчанию и пустым массивом:
+
+```bash
+curl -i -X POST 'http://localhost:8080/api/transactions/bulk' \
+  -H 'Content-Type: application/json' \
+  -d '[]'
+```
+
+Ответ `200`: `{"accepted":0,"rejected":0,"errors":[]}`. Некорректный JSON или параметр `workers` (например, `?workers=0`) возвращает `400` с JSON-ошибкой до импорта. Ошибки валидации отдельных транзакций и превышение бюджета включаются в `rejected`.
+
+Общий таймаут — **2 секунды**. При его превышении API возвращает **504** с `{"error":"request timed out"}`, при отмене — **504** с `{"error":"request canceled"}`, если соединение доступно. Уже сохранённые записи остаются в БД; Ledger возвращает Gateway частичную сводку и ошибку контекста, а Gateway логирует счётчики. Подробные правила описаны в [README Gateway](financial-planner/gateway/README.md#пакетный-импорт-транзакций).
 
 ## Миграции PostgreSQL
 
