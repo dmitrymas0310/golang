@@ -44,6 +44,10 @@ func (s applicationStub) SetBudget(ctx context.Context, budget domain.Budget) er
 func (s applicationStub) ListBudgets(ctx context.Context) ([]domain.Budget, error) {
 	return s.budgets(ctx)
 }
+func (s applicationStub) Check(ctx context.Context) error {
+	_, err := s.ListBudgets(ctx)
+	return err
+}
 func (s applicationStub) GetReportSummary(ctx context.Context, from, to string) ([]domain.ReportSummary, error) {
 	return s.report(ctx, from, to)
 }

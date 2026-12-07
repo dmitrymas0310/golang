@@ -130,6 +130,19 @@ func (c *Cache) Set(ctx context.Context, key string, value []byte, ttl time.Dura
 	return connection.Set(ctx, key, value, ttl).Err()
 }
 
+func Delete(ctx context.Context, key string) error {
+	return current().Delete(ctx, key)
+}
+
+func (c *Cache) Delete(ctx context.Context, key string) error {
+	if c == nil || c.client == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	return c.client.Del(ctx, key).Err()
+}
+
 func Close() error {
 	mu.Lock()
 	previous := client

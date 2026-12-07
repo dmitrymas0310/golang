@@ -152,6 +152,41 @@ func TestFactoryWithoutRedis(t *testing.T) {
 	}
 }
 
+func TestFactoryBudgetCacheDoesNotMaskDatabaseHealth(t *testing.T) {
+	server := miniredis.RunT(t)
+	t.Setenv("REDIS_ADDR", server.Addr())
+	t.Setenv("REDIS_DB", "0")
+	t.Setenv("REDIS_PASSWORD", "")
+	state := &factoryDBState{}
+	connection := sql.OpenDB(factoryConnector{state})
+	application, closeFn, err := openWithDatabase(t.Context(), func(ctx context.Context) (*sql.DB, error) {
+		return connection, connection.PingContext(ctx)
+	})
+	if err != nil {
+		connection.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(closeFn)
+	for i := 0; i < 2; i++ {
+		if budgets, err := application.ListBudgets(t.Context()); err != nil || len(budgets) != 1 {
+			t.Fatal(budgets, err)
+		}
+	}
+	if state.queries.Load() != 1 || server.TTL("user:legacy:budgets:list") != 30*time.Second {
+		t.Fatal("factory did not inject budget cache", state.queries.Load())
+	}
+	if err := application.Check(t.Context()); err != nil || state.queries.Load() != 2 {
+		t.Fatal(err)
+	}
+	connection.Close()
+	if budgets, err := application.ListBudgets(t.Context()); err != nil || len(budgets) != 1 {
+		t.Fatal("cached read", budgets, err)
+	}
+	if err := application.Check(t.Context()); err == nil {
+		t.Fatal("warm cache hid database failure")
+	}
+}
+
 // The SQL connector exercises resource ownership without a running PostgreSQL.
 // Any query during initialization would be counted, including migration SQL.
 type factoryDBState struct {

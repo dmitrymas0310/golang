@@ -11,11 +11,11 @@ import (
 
 type HealthServer struct {
 	healthv1.UnimplementedHealthServer
-	application Application
+	checker interface{ Check(context.Context) error }
 }
 
-func NewHealthServer(application Application) *HealthServer {
-	return &HealthServer{application: application}
+func NewHealthServer(checker interface{ Check(context.Context) error }) *HealthServer {
+	return &HealthServer{checker: checker}
 }
 
 // Readiness проверяет также доступ к таблицам: одного открытия TCP недостаточно.
@@ -24,7 +24,7 @@ func (s *HealthServer) Check(ctx context.Context, request *healthv1.HealthCheckR
 		return nil, status.Error(codes.NotFound, "unknown service")
 	}
 	state := healthv1.HealthCheckResponse_SERVING
-	if _, err := s.application.ListBudgets(ctx); err != nil {
+	if err := s.checker.Check(ctx); err != nil {
 		state = healthv1.HealthCheckResponse_NOT_SERVING
 	}
 	return &healthv1.HealthCheckResponse{Status: state}, nil

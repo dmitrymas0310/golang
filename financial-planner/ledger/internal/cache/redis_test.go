@@ -2,11 +2,45 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
 )
+
+func TestDelete(t *testing.T) {
+	server := miniredis.RunT(t)
+	t.Setenv("REDIS_ADDR", server.Addr())
+	t.Setenv("REDIS_DB", "0")
+	t.Setenv("REDIS_PASSWORD", "")
+	c, err := New(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	if err := c.Set(t.Context(), "budgets", []byte("[]"), 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Delete(t.Context(), "budgets"); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := c.Get(t.Context(), "budgets"); err != nil || found {
+		t.Fatal(found, err)
+	}
+	if err := c.Delete(t.Context(), "missing"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := c.Delete(ctx, "budgets"); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	var unavailable *Cache
+	if err := unavailable.Delete(t.Context(), "budgets"); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestOptionsFromEnv(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
