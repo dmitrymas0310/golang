@@ -74,6 +74,16 @@ message BulkImportResponse {
   repeated BulkImportError errors = 3;
 }
 
+message CSVImportRequest { string csv = 1; int32 workers = 2; }
+message CSVExportResponse { bytes data = 1; }
+message CategoryBudget {
+  string category = 1;
+  double total = 2;
+  optional double limit = 3;
+  optional double used_percent = 4;
+}
+message ReportDetailsResponse { double total = 1; repeated CategoryBudget categories = 2; }
+
 service LedgerService {
   rpc AddTransaction(CreateTransactionRequest) returns (Transaction);
   rpc ListTransactions(google.protobuf.Empty) returns (ListTransactionsResponse);
@@ -82,4 +92,7 @@ service LedgerService {
   rpc ListBudgets(google.protobuf.Empty) returns (ListBudgetsResponse);
   rpc GetReportSummary(ReportSummaryRequest) returns (ReportSummaryResponse);
   rpc ImportTransactions(BulkImportRequest) returns (BulkImportResponse);
+  rpc ImportCSV(CSVImportRequest) returns (BulkImportResponse);
+  rpc ExportCSV(google.protobuf.Empty) returns (CSVExportResponse);
+  rpc GetReportDetails(ReportSummaryRequest) returns (ReportDetailsResponse);
 }

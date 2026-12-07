@@ -44,6 +44,12 @@ func JSONMiddleware(next http.Handler) http.Handler {
 			writeJSON(w, status, map[string]string{"message": http.StatusText(status)})
 			return
 		}
+		if strings.HasPrefix(response.header.Get("Content-Type"), "text/csv") {
+			w.Header().Set("Content-Type", response.header.Get("Content-Type"))
+			w.WriteHeader(status)
+			w.Write(response.body.Bytes())
+			return
+		}
 		if json.Valid(response.body.Bytes()) {
 			writeJSON(w, status, json.RawMessage(response.body.Bytes()))
 			return

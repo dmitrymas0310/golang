@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"gateway/internal/api"
+	"gateway/internal/authclient"
 	"gateway/internal/config"
 	"gateway/internal/ledgerclient"
+	"gateway/internal/security"
 )
 
 func main() {
@@ -30,6 +32,10 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	verifier, err := security.New(cfg.JWTSecret)
+	if err != nil {
+		return err
+	}
 	startupCtx, cancel := context.WithTimeout(ctx, cfg.StartupTimeout)
 	client, err := ledgerclient.Open(startupCtx, cfg.LedgerAddr)
 	cancel()
@@ -39,13 +45,23 @@ func run(ctx context.Context) error {
 	defer client.Close()
 	log.Printf("Gateway connected to Ledger gRPC: LEDGER_ADDR=%s", cfg.LedgerAddr)
 
+	authCtx, authCancel := context.WithTimeout(ctx, cfg.StartupTimeout)
+	auth, err := authclient.Open(authCtx, cfg.AuthAddr)
+	authCancel()
+	if err != nil {
+		return fmt.Errorf("Gateway Auth initialization failed: %w", err)
+	}
+	defer auth.Close()
 	mux := http.NewServeMux()
 	ready := func(ctx context.Context) error {
 		ctx, cancel := context.WithTimeout(ctx, cfg.ReadinessTimeout)
 		defer cancel()
-		return client.Ready(ctx)
+		if err := client.Ready(ctx); err != nil {
+			return err
+		}
+		return auth.Ready(ctx)
 	}
-	api.NewHandler(client, api.WithRequestTimeout(cfg.RequestTimeout), api.WithReadiness(ready)).RegisterRoutes(mux)
+	api.NewHandler(client, api.WithRequestTimeout(cfg.RequestTimeout), api.WithReadiness(ready), api.WithAuth(auth, verifier)).RegisterRoutes(mux)
 	listener, err := net.Listen("tcp", net.JoinHostPort("", cfg.HTTPPort))
 	if err != nil {
 		return fmt.Errorf("listen Gateway HTTP: %w", err)

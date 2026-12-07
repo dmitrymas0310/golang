@@ -49,6 +49,9 @@ func (s *reportService) GetReportSummary(ctx context.Context, from, to string) (
 		return nil, fmt.Errorf("%w: from must not be after to", domain.ErrInvalidReportRange)
 	}
 	key := "report:summary:" + fromDate.Format(time.DateOnly) + ":" + toDate.Format(time.DateOnly)
+	if user := domain.UserID(ctx); user != "legacy" {
+		key = "user:" + user + ":" + key
+	}
 	value, found, cacheErr := s.cache.Get(ctx, key)
 	if err := ctx.Err(); err != nil {
 		return nil, err

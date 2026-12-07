@@ -11,6 +11,8 @@ import (
 type Config struct {
 	HTTPPort                                                                                          string
 	LedgerAddr                                                                                        string
+	AuthAddr                                                                                          string
+	JWTSecret                                                                                         string
 	RequestTimeout, StartupTimeout, ShutdownTimeout, ReadinessTimeout, ReadHeaderTimeout, IdleTimeout time.Duration
 }
 
@@ -26,6 +28,15 @@ func Load() (Config, error) {
 	if err := validPort("LEDGER_ADDR port", port); err != nil {
 		return c, err
 	}
+	c.AuthAddr = value("AUTH_ADDR", "localhost:50052")
+	host, port, err = net.SplitHostPort(c.AuthAddr)
+	if err != nil || host == "" {
+		return c, fmt.Errorf("AUTH_ADDR must be host:port")
+	}
+	if err := validPort("AUTH_ADDR port", port); err != nil {
+		return c, err
+	}
+	c.JWTSecret = os.Getenv("JWT_SECRET")
 	for _, setting := range []struct {
 		name, fallback string
 		target         *time.Duration

@@ -16,7 +16,7 @@ func TestJSONResponses(t *testing.T) {
 
 func testJSONRoutingResponses(t *testing.T) {
 	mux := http.NewServeMux()
-	NewHandler(nil).RegisterRoutes(mux)
+	authorizedHandler(nil).RegisterRoutes(mux)
 	handler := JSONMiddleware(mux)
 
 	tests := []struct {
@@ -36,7 +36,7 @@ func testJSONRoutingResponses(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.method+" "+tt.path, func(t *testing.T) {
 			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, httptest.NewRequest(tt.method, tt.path, nil))
+			handler.ServeHTTP(response, authorizedRequest(tt.method, tt.path, nil))
 			if response.Code != tt.status {
 				t.Fatalf("status = %d, want %d", response.Code, tt.status)
 			}
@@ -72,7 +72,7 @@ func testJSONMiddlewareDiscardsPartialResponseOnPanic(t *testing.T) {
 		panic("private error details")
 	}))
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
+	handler.ServeHTTP(response, authorizedRequest(http.MethodGet, "/", nil))
 	assertInternalError(t, response)
 }
 

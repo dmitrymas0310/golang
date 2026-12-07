@@ -23,8 +23,8 @@ func (r *ReportRepository) Categories(ctx context.Context, from, to string) ([]s
 	defer cancel()
 	rows, err := r.db.QueryContext(queryCtx, `
 		SELECT DISTINCT category FROM expenses
-		WHERE date >= $1 AND date <= $2
-		ORDER BY category`, from, to)
+		WHERE date >= $1 AND date <= $2 AND user_id = $3
+		ORDER BY category`, from, to, domain.UserID(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("query report categories: %w", err)
 	}
@@ -49,7 +49,7 @@ func (r *ReportRepository) SumByCategory(ctx context.Context, category, from, to
 	var total float64
 	err := r.db.QueryRowContext(queryCtx, `
 		SELECT COALESCE(SUM(amount), 0) FROM expenses
-		WHERE category = $1 AND date >= $2 AND date <= $3`, category, from, to).Scan(&total)
+		WHERE category = $1 AND date >= $2 AND date <= $3 AND user_id = $4`, category, from, to, domain.UserID(ctx)).Scan(&total)
 	if err != nil {
 		return 0, fmt.Errorf("sum report for category %q: %w", category, err)
 	}

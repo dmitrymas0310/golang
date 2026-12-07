@@ -1,145 +1,165 @@
-# Financial Planner: Gateway → gRPC Ledger → PostgreSQL
+# Financial Planner
 
-Проект содержит два независимых Go-модуля. Gateway обслуживает HTTP и вызывает Ledger по gRPC. Ledger выполняет валидацию, проверяет бюджеты, сохраняет расходы и конкурентно рассчитывает отчёты. Домен, сервис и PostgreSQL-репозитории остаются в Ledger; Gateway не импортирует его Go-модуль, SQL-драйвер или Redis.
+Система аналитики личных трат: HTTP Gateway → gRPC Ledger / Auth → PostgreSQL и Redis. Три независимых Go-модуля находятся в `financial-planner/`. Gateway преобразует HTTP DTO в gRPC и проверяет JWT; Ledger содержит домен, сервисы и PostgreSQL-репозитории; Auth регистрирует пользователей, проверяет пароли и выдаёт токены.
 
-## Быстрый запуск
+## Локальный запуск
 
-Нужны Docker с Compose, Make и Goose. Для разработки бинарей и генерации также нужен Go 1.27 и `protoc`. Goose можно установить командой:
+Нужны Docker Compose, Make, OpenSSL и Goose. Для разработки — Go 1.27; для генерации — protoc и Go-плагины.
 
 ```bash
 go install github.com/pressly/goose/v3/cmd/goose@v3.29.0
+cp .env.example .env
+openssl rand -hex 32
 ```
 
-Из корня репозитория:
+Вставьте полученное случайное значение в `JWT_SECRET` в `.env`. Секрет должен быть одинаковым для Auth, Gateway и Ledger. `.env` не коммитится; пустой секрет останавливает запуск. Затем:
 
 ```bash
-cp .env.example .env       # заполнить значения
-make migrate-up           # запускает db, ждёт healthy и применяет миграции
-make compose-up           # db + ledger + gateway; миграции проверяются повторно
+make migrate-up
+make compose-up
 curl http://localhost:8080/ping
 curl http://localhost:8080/ready
-curl http://localhost:8080/api/transactions
-```
-
-После создания `.env` весь стенд можно поднять **одной командой `make compose-up`**: она сначала выполняет `migrate-up`, затем собирает и запускает приложения с ожиданием готовности. Автоматических миграций внутри приложений нет. При первом запуске БД создаётся из `POSTGRES_DB`; последующие запуски сохраняют данные в именованном томе.
-
-```bash
 docker compose ps
-make logs                 # поток логов gateway, ledger и db; Ctrl+C завершает просмотр
-make compose-down         # останавливает стенд, сохраняет том и данные
 ```
 
-`db` использует `postgres:18` с healthcheck `pg_isready`; его том подключён к `/var/lib/postgresql`. Ledger ждёт здоровую БД, Gateway — БД и запуск Ledger. Gateway при старте проверяет стандартный gRPC Health API Ledger, который также проверяет чтение бюджетов из БД. Healthcheck Gateway обращается к `/ready`. gRPC-порт Ledger не публикуется на хост.
-
-Оба Dockerfile используют multi-stage build (`golang:1.27-alpine` → `alpine:3.24`), `CGO_ENABLED=0`, `-ldflags="-s -w"` и пользователя `app`. Контекст Gateway — только `financial-planner/gateway`; контекст Ledger — `financial-planner`.
-
-## Makefile
-
-| Цель | Действие |
-| --- | --- |
-| `make build` | Собрать `bin/ledger` и `bin/gateway` |
-| `make test` | Выполнить `go test ./...` отдельно в двух модулях |
-| `make migrate-up` | Поднять `db`, дождаться healthy и выполнить Goose up с `DATABASE_URL` |
-| `make migrate-down` | Откатить одну SQL-миграцию Goose; соответствующая таблица и данные удаляются |
-| `make compose-up` | Миграции, сборка и запуск трёх сервисов с ожиданием готовности |
-| `make compose-down` | Остановить Compose с сохранением тома |
-| `make logs` | Следить за логами трёх сервисов |
-| `make proto` | Сгенерировать локальные protobuf/gRPC-пакеты в обоих модулях |
-
-Make загружает `ENV_FILE` (по умолчанию `.env`) и экспортирует значения в дочерние процессы. Используйте совместимый формат `KEY=VALUE`, как в `.env.example`. Аргументы командной строки Make имеют приоритет, например:
+`make compose-up` самостоятельно выполняет `migrate-up`, собирает и запускает пять компонентов: `db`, `redis`, `auth`, `ledger`, `gateway`. Миграции выполняются Goose с хоста, до старта приложений. PostgreSQL хранит данные в именованном томе; Redis — необязательный кеш с TTL. Порты Auth, Ledger и Redis не публикуются наружу. Gateway ждёт готовности обоих gRPC-сервисов; `/ready` проверяет также доступ к БД. `/ping` проверяет только HTTP-процесс.
 
 ```bash
-make HTTP_PORT=8088 compose-up
-make test TEST_FLAGS='-race -shuffle=on -count=1' TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable'
-make ENV_FILE=/path/to/stand.env compose-up
+make logs                 # gateway, ledger, auth, db, redis
+make compose-down         # останавливает стенд, сохраняет данные PostgreSQL
 ```
 
-Если `.env` отсутствует, используются переменные окружения и значения по умолчанию приложений/Compose. Пути инструментов можно переопределить: `GO=...`, `GOOSE=...`, `PROTOC=...`. `make test` без `TEST_DATABASE_URL` пропускает SQL-интеграционные тесты; остальные тесты выполняются. Тесты SQL создают отдельные схемы и удаляют их после проверки.
+## Авторизация и API
 
-## Переменные окружения
+[OpenAPI 3.0](financial-planner/gateway/internal/api/openapi.json) доступен также по `GET /openapi.json`; файл можно импортировать в Swagger Editor/Postman. Публичные маршруты: `/auth/register`, `/auth/login`, `/ping`, `/ready`, `/openapi.json`. Все `/api/*` требуют `Authorization: Bearer <JWT>`.
 
-`.env` не коммитится. Compose читает его для интерполяции, Make — для запуска инструментов. Бинарные приложения читают окружение процесса и сами `.env` не загружают.
+Регистрация возвращает `201`, вход — `200`. Ответ: `{"access_token":"...","token_type":"Bearer","expires_in":3600}`. Email нормализуется, пароль должен содержать 8–72 байта. Хранятся bcrypt-хеши, пароль и токен не выводятся в логи. [bcrypt](https://pkg.go.dev/golang.org/x/crypto/bcrypt) и [проверка JWT](https://golang-jwt.github.io/jwt/usage/parse/) используют готовые библиотеки. Проверяются HS256, подпись, срок действия, issuer, audience и subject; Ledger повторно проверяет токен в gRPC-interceptor.
 
-| Переменная | По умолчанию в примере | Назначение |
-| --- | --- | --- |
-| `COMPOSE_PROJECT_NAME` | `financial-planner` | Имена сети, контейнеров и тома |
-| `POSTGRES_IMAGE` | `postgres:18` | Образ PostgreSQL |
-| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | `postgres`, `postgres`, `cashapp` | Инициализация БД |
-| `DB_BIND_ADDR`, `DB_PORT` | `127.0.0.1`, `5432` | Публикация порта БД для Goose с хоста |
-| `DATABASE_URL` | `postgres://…@localhost:5432/cashapp?sslmode=disable` | Goose и нативный Ledger на хосте |
-| `LEDGER_DATABASE_URL` | `postgres://…@db:5432/cashapp?sslmode=disable` | DSN контейнера Ledger |
-| `GRPC_PORT` | `50051` | Порт Ledger внутри контейнера или нативного процесса |
-| `LEDGER_ADDR` | `localhost:50051` | Адрес для нативного Gateway |
-| `LEDGER_COMPOSE_ADDR` | `ledger:50051` | Передаётся контейнеру Gateway как `LEDGER_ADDR` |
-| `HTTP_BIND_ADDR`, `HTTP_PORT` | `0.0.0.0`, `8080` | Публикация HTTP и порт Gateway |
-| `REQUEST_TIMEOUT` | `2s` | Таймаут каждого HTTP-запроса, передаваемый в gRPC и SQL |
-| `STARTUP_TIMEOUT` | `5s` | Проверка БД в Ledger / подключения gRPC в Gateway |
-| `SHUTDOWN_TIMEOUT` | `5s` | Ожидание завершения активных запросов |
-| `READINESS_TIMEOUT` | `500ms` | Таймаут проверки Ledger из `/ready` |
-| `READ_HEADER_TIMEOUT`, `IDLE_TIMEOUT` | `5s`, `60s` | Настройки HTTP-сервера |
-| `STOP_GRACE_PERIOD` | `10s` | Время Compose до принудительной остановки контейнера |
-| `REDIS_ADDR`, `REDIS_DB`, `REDIS_PASSWORD` | `localhost:6379`, `0`, пусто | Необязательный кеш Ledger |
-| `TEST_DATABASE_URL` | пусто | Включение SQL-интеграционных тестов |
+```bash
+curl -i -X POST http://localhost:8080/auth/register \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"demo@example.com","password":"Demo-password-123"}'
+curl -i -X POST http://localhost:8080/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"demo@example.com","password":"Demo-password-123"}'
+export TOKEN='вставьте access_token из ответа'
 
-Пример DSN и адресов в `.env.example` вычисляется из имени пользователя, пароля, имени БД и портов. На хосте используется `localhost`; внутри сети Compose — имена `db` и `ledger`. Gateway получает только адрес Ledger и свои HTTP-настройки, без DSN БД. Порты и таймауты проверяются при старте; неверное значение останавливает процесс с ошибкой.
+curl -i -X POST http://localhost:8080/api/budgets \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"category":"еда","limit":1000}'
+curl -i http://localhost:8080/api/budgets -H "Authorization: Bearer $TOKEN"
+curl -i -X POST http://localhost:8080/api/transactions \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"amount":450,"category":"еда","description":"ланч","date":"2026-11-02"}'
+curl -i http://localhost:8080/api/transactions -H "Authorization: Bearer $TOKEN"
+```
 
-В Compose Redis не запускается. Ledger пишет сообщение о недоступном необязательном кеше и рассчитывает отчёты через PostgreSQL. При доступном Redis результаты сводки кешируются на 30 секунд.
-
-## HTTP API и примеры
+Бюджеты, расходы и ключи кеша разделены по пользователю. Миграция 00003 оставляет старые учебные записи в области `legacy`: новые аккаунты их не получают. Лимит бюджета действует на расходы категории **за всё время**, период бюджета пока не хранится. Отсутствие бюджета означает отсутствие лимита. Проверка лимита и вставка выполняются в SQL-транзакции с блокировкой бюджета; превышение даёт 409 без вставки.
 
 | Метод | Путь | Результат |
 | --- | --- | --- |
-| GET | `/ping` | `200`, `{"message":"pong"}` — жив HTTP-процесс |
-| GET | `/ready` | `200`, `{"status":"ready"}` — Ledger и БД готовы; иначе `503` |
-| POST / GET | `/api/budgets` | Создать/обновить бюджет (`201`) / получить список (`200`) |
-| POST / GET | `/api/transactions` | Добавить расход (`201`) / получить список (`200`) |
-| GET | `/api/reports/summary?from=YYYY-MM-DD&to=YYYY-MM-DD` | `200`, суммы по категориям |
-| POST | `/api/transactions/bulk?workers=4` | `200`, сводка импорта |
-| PUT | `/api/budgets` | Прежняя заглушка `501` |
+| POST / GET | `/api/budgets` | Установить бюджет (`201`) / список (`200`) |
+| POST / GET | `/api/transactions` | Добавить расход (`201`) / список (`200`) |
+| GET | `/api/reports/summary?from=...&to=...` | Суммы по категориям, прежний формат |
+| GET | `/api/reports/details?from=...&to=...` | Общий итог и использование бюджетов |
+| POST | `/api/transactions/bulk?workers=4` | Конкурентный импорт JSON-массива |
+| POST | `/api/transactions/import.csv?workers=4` | Импорт UTF-8 CSV |
+| GET | `/api/transactions/export.csv` | CSV всех расходов текущего пользователя |
 
-Примеры для новой БД:
+## Отчёты
 
 ```bash
-curl -i -X POST http://localhost:8080/api/budgets \
-  -H 'Content-Type: application/json' -d '{"category":"еда","limit":1000}'
-curl -i http://localhost:8080/api/budgets
-curl -i -X POST http://localhost:8080/api/transactions \
-  -H 'Content-Type: application/json' \
-  -d '{"amount":450,"category":"еда","description":"ланч","date":"2026-11-02"}'
-curl -i http://localhost:8080/api/transactions
-curl -i 'http://localhost:8080/api/reports/summary?from=2026-11-01&to=2026-11-30'
-curl -i -X POST 'http://localhost:8080/api/transactions/bulk?workers=4' \
-  -H 'Content-Type: application/json' \
-  -d '[{"amount":50,"category":"еда","date":"2026-11-03"},{"amount":0,"category":"еда","date":"2026-11-03"}]'
+curl 'http://localhost:8080/api/reports/summary?from=2026-11-01&to=2026-11-30' \
+  -H "Authorization: Bearer $TOKEN"
+curl 'http://localhost:8080/api/reports/details?from=2026-11-01&to=2026-11-30' \
+  -H "Authorization: Bearer $TOKEN"
 ```
 
-Отчёт возвращает `{"еда":450}` до bulk; обе даты включены, пустой отчёт — `{}`. Bulk принимает массив того же формата, что одиночный POST, и вызывает пул воркеров **в Ledger** через RPC `ImportTransactions`. По умолчанию используются 4 воркера, допустимы 1–32. Пример ответа:
+Summary возвращает `{"еда":450}`, пустой — `{}`. Обе границы даты включены. Details возвращает:
+
+```json
+{"total":450,"categories":[{"category":"еда","total":450,"limit":1000,"used_percent":45}]}
+```
+
+Процент — расходы за запрошенный интервал / текущий лимит × 100. Категории с бюджетом и без расходов также включаются с нулевой суммой. Для категории без бюджета `limit` и `used_percent` равны `null`.
+
+Суммы категорий рассчитываются параллельно с `WaitGroup`; heartbeat работает раз в 400 мс и завершается вместе с расчётом. Redis кеширует успешную сводку по пользователю и периоду на 30 секунд. В логах Ledger видны `report summary cache miss` и `report summary cache hit`. Повторный запрос использует кеш; после новых расходов прежняя сводка может сохраняться до истечения TTL. При недоступном Redis расчёт идёт через PostgreSQL.
+
+## Bulk и CSV
+
+```bash
+curl -X POST 'http://localhost:8080/api/transactions/bulk?workers=4' \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '[{"amount":50,"category":"еда","date":"2026-11-03"},{"amount":0,"category":"еда","date":"2026-11-03"}]'
+curl -X POST 'http://localhost:8080/api/transactions/import.csv?workers=4' \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: text/csv' \
+  --data-binary @google-sheets/transactions.csv
+curl http://localhost:8080/api/transactions/export.csv \
+  -H "Authorization: Bearer $TOKEN" -o transactions.csv
+```
+
+Оба импорта возвращают 200 после завершения, включая частичный или полный отказ:
 
 ```json
 {"accepted":1,"rejected":1,"errors":[{"index":1,"error":"transaction amount must be greater than zero"}]}
 ```
 
-Индексы с нуля, ошибки отсортированы по индексу. `errors` всегда массив, в том числе `[]`. Завершённый импорт возвращает `200`, даже если все элементы отклонены. Повреждённый JSON/неверные типы и неверный `workers` дают `400` до RPC. Валидация сущностей, правило бюджета и SQL находятся в Ledger.
+В Ledger работает пул с каналами jobs/results, `WaitGroup`, атомарными счётчиками и отдельным коллектором. По умолчанию 4 воркера, допустимы 1–32. `errors` всегда массив; индексы с нуля и отсортированы.
 
-## Ошибки, таймауты и завершение
+CSV: обязательные заголовки `amount,category,description,date` в любом порядке, разделитель — запятая, сумма с десятичной точкой, дата YYYY-MM-DD. Дополнительные столбцы (включая `id`, `status`, `send`) игнорируются. Максимум HTTP-тела — 1 MiB. Индекс ошибки — номер записи без заголовка; пустые строки не считаются записями. Ошибки чисел/валидации отклоняют соответствующую запись; повреждённая структура CSV или заголовок дают 400 до сохранения. Экспорт содержит `id,amount,category,description,date` и корректное CSV-экранирование запятых/кавычек.
 
-| gRPC-статус | HTTP | JSON |
-| --- | --- | --- |
-| `InvalidArgument` | `400` | Сообщение в `error` |
-| `FailedPrecondition`, `Aborted` | `409` | `{"error":"budget exceeded"}` |
-| `DeadlineExceeded` | `504` | `{"error":"request timed out"}` |
-| `Canceled` | `504` | `{"error":"request canceled"}` — сохранён контракт ДЗ 9 |
-| Остальные, включая `Unavailable`/`Internal` | `500` | `{"error":"internal server error"}` |
+Импорты не идемпотентны: повторная отправка создаёт новые записи. При отмене уже сохранённые строки остаются в БД; HTTP 504 содержит только ошибку. Перед повтором проверьте список транзакций.
 
-Ответы имеют `Content-Type: application/json; charset=utf-8`; внутренние подробности остаются в логах. Неизвестный путь возвращает `404`, неподдерживаемый метод — `405`.
+## Ошибки, таймауты и остановка
 
-Middleware создаёт `context.WithTimeout` с `REQUEST_TIMEOUT`, передаёт `r.Context()` в каждый RPC, а Ledger передаёт его в сервис и Context-варианты SQL. При истечении времени возвращается 504, поздний результат отбрасывается. При отмене bulk уже сохранённые записи остаются в БД; Ledger получает частичную сводку и логирует её перед возвратом gRPC-ошибки. HTTP-ответ 504 содержит только `error`.
+Ошибки: `{"error":"..."}`. `InvalidArgument` → 400, `Unauthenticated` → 401, превышение бюджета (`FailedPrecondition`/`Aborted`) → 409, `DeadlineExceeded` → 504, остальные ошибки Ledger → 500. Auth: дубликат email → 409, неверные учётные данные → 401. Внутренние SQL-подробности не передаются клиенту.
 
-`SIGINT`/`SIGTERM` запускают корректное завершение: Gateway перестаёт принимать HTTP, ждёт активные запросы и закрывает gRPC-соединение; Ledger выполняет `GracefulStop`, затем при необходимости `Stop` и освобождает PostgreSQL/Redis. После `SHUTDOWN_TIMEOUT` незавершённые операции принудительно отменяются. Compose оставляет дополнительное время `STOP_GRACE_PERIOD`.
+`REQUEST_TIMEOUT=2s`: middleware передаёт контекст через gRPC в сервисы и Context-варианты SQL. Таймаут возвращает `504 {"error":"request timed out"}`, отмена — `504 {"error":"request canceled"}`. Все начатые работники завершаются; heartbeat останавливается. `/ready` при недоступных зависимостях возвращает 503.
 
-## Protobuf и локальный запуск бинарей
+При SIGINT/SIGTERM Gateway ждёт активные запросы и закрывает gRPC-клиенты; Auth и Ledger выполняют GracefulStop, затем при необходимости Stop. Ресурсы БД/Redis закрываются. `SHUTDOWN_TIMEOUT` ограничивает ожидание.
 
-Контракт — [proto/ledger/v1/ledger.proto](proto/ledger/v1/ledger.proto). Для генерации установите [protoc](https://protobuf.dev/installation/) со стандартными `.proto` и плагины:
+## Конфигурация и Make
+
+Бинарные приложения читают окружение процесса. Make и Compose читают `.env` (или `ENV_FILE`); используйте формат KEY=VALUE из примера. Аргументы Make имеют приоритет: `make HTTP_PORT=8088 compose-up`. Внутри Compose используются имена `db`, `redis`, `auth`, `ledger`; Gateway не получает DSN PostgreSQL.
+
+| Переменные | Значение по умолчанию / назначение |
+| --- | --- |
+| `JWT_SECRET` | Обязательный случайный секрет ≥32 байт; без значения по умолчанию |
+| `JWT_TTL` | 1h; разрешено 1s–24h |
+| `DATABASE_URL` | DSN PostgreSQL с хоста для Goose / нативных процессов |
+| `LEDGER_DATABASE_URL`, `AUTH_DATABASE_URL` | DSN БД внутри Compose |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | postgres / postgres / cashapp — локальные примеры |
+| `POSTGRES_IMAGE`, `REDIS_IMAGE` | postgres:18 / redis:7-alpine |
+| `DB_BIND_ADDR`, `DB_PORT` | 127.0.0.1:5432 — доступ Goose с хоста |
+| `HTTP_BIND_ADDR`, `HTTP_PORT` | 0.0.0.0:8080 — публикация HTTP |
+| `GRPC_PORT`, `AUTH_GRPC_PORT` | 50051 / 50052 |
+| `LEDGER_ADDR`, `AUTH_ADDR` | localhost:50051 / localhost:50052 для нативного Gateway |
+| `LEDGER_COMPOSE_ADDR`, `AUTH_COMPOSE_ADDR` | ledger:50051 / auth:50052; передаются контейнеру Gateway |
+| `REDIS_ADDR`, `REDIS_COMPOSE_ADDR` | localhost:6379 / redis:6379; второй адрес использует Compose |
+| `REDIS_DB`, `REDIS_PASSWORD` | 0 / пусто; стандартный контейнер Redis работает без пароля во внутренней сети |
+| `REQUEST_TIMEOUT`, `READINESS_TIMEOUT` | 2s / 500ms |
+| `STARTUP_TIMEOUT`, `SHUTDOWN_TIMEOUT` | 5s / 5s |
+| `READ_HEADER_TIMEOUT`, `IDLE_TIMEOUT` | 5s / 60s |
+| `STOP_GRACE_PERIOD` | 10s |
+| `TEST_DATABASE_URL` | Включает SQL-интеграционные тесты в отдельных схемах |
+| `COMPOSE_PROJECT_NAME` | financial-planner |
+
+Если используется внешний Redis с паролем, задайте его адрес и `REDIS_PASSWORD`; изменение одной этой переменной не включает пароль на стандартном контейнере Redis.
+
+| Цель | Действие |
+| --- | --- |
+| `make build` | bin/gateway, bin/ledger, bin/auth |
+| `make test` | go test ./... во всех трёх модулях; `TEST_FLAGS='-race'` включает детектор гонок |
+| `make coverage` | -race и cover.out в каждом модуле |
+| `make migrate-up` | Поднять БД, дождаться healthy, применить Goose |
+| `make migrate-down` | Откатить последнюю миграцию; может удалить данные |
+| `make compose-up / compose-down` | Поднять / остановить стенд, сохранив том PostgreSQL |
+| `make logs` | Поток логов всех пяти компонентов |
+| `make proto` | Локальные protobuf/gRPC-пакеты в соответствующих модулях |
+
+Миграция пользователей меняет уникальность бюджета на `(user_id, category)`. Её откат откажет при совпадении категорий разных пользователей вместо удаления этих данных. Откаты выполняйте на тестовой БД или после резервного копирования.
+
+Для генерации:
 
 ```bash
 go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
@@ -148,33 +168,17 @@ make proto
 make build
 ```
 
-Make генерирует `ledger.pb.go` и `ledger_grpc.pb.go` в обоих модулях, используя `paths=source_relative` и локальные import mappings. Пакеты — `ledger/ledger/v1` и `gateway/ledger/v1`; третьего Go-модуля нет. Схема содержит пять основных RPC и `ImportTransactions`; readiness использует стандартный gRPC Health API. Не редактируйте сгенерированные файлы вручную.
+Для запуска бинарей загрузите `.env` в окружение (`set -a; . ./.env; set +a`). В разных терминалах запустите `./bin/auth`, `./bin/ledger`, затем `./bin/gateway`; нужна БД с миграциями, а для кеша — доступный Redis. Контракт находится в `proto/auth/v1` и `proto/ledger/v1`; копии кода генерируются локально, без общего Go-модуля.
 
-Для нативного запуска сначала `make migrate-up`; остановите контейнеры приложений, если их порты заняты. Затем в двух терминалах из корня:
-
-```bash
-set -a; . ./.env; set +a
-./bin/ledger
-```
+## Проверки и Google Таблицы
 
 ```bash
-set -a; . ./.env; set +a
-./bin/gateway
+make coverage TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable'
+API_URL=http://localhost:8080 python3 scripts/smoke.py
 ```
 
-## Запуск на виртуальной машине
+Без TEST_DATABASE_URL SQL-тесты пропускаются. Smoke требует Python 3, создаёт два тестовых аккаунта и данные; проверяет 39 HTTP-сценариев, включая авторизацию, CSV, отчёты и изоляцию пользователей. Токены и пароли не печатаются. `cover.out` — локальные артефакты, воспроизводимые командой `make coverage`; для просмотра: `cd financial-planner/ledger && go tool cover -html=cover.out` (аналогично для Gateway/Auth).
 
-Установите Docker Compose, Make и Goose, скопируйте репозиторий и создайте `.env`. Укажите длинный URL-безопасный пароль PostgreSQL и нужный `HTTP_BIND_ADDR`/`HTTP_PORT`. Выполните `make compose-up`, проверьте `/ping`, `/ready`, `docker compose ps` и `make logs`. gRPC остаётся внутри Compose, порт БД по умолчанию привязан к loopback. `make compose-down` сохраняет именованный том; удаление тома удаляет данные.
+[Настройка Google Таблицы, Apps Script и сценарий демонстрации](google-sheets/README.md). Скрипт и шаблоны подготовлены локально; для выполнения UrlFetchApp нужен доступный из интернета HTTPS-адрес Gateway. В этой версии реальная облачная таблица и публичный сервер не создавались.
 
-## Структура и проверки
-
-- `proto/ledger/v1/` — общий контракт;
-- `financial-planner/ledger/internal/domain`, `service`, `repository/pg` — бизнес-логика и SQL;
-- `financial-planner/ledger/internal/transport/grpc` — серверный адаптер и readiness;
-- `financial-planner/gateway/internal/api` — HTTP DTO/обработчики, маппинг статусов;
-- `financial-planner/gateway/internal/ledgerclient` — соединение с Ledger;
-- `financial-planner/*/ledger/v1` — локальные сгенерированные пакеты.
-
-`make test` проверяет сообщения, статусы, DTO, middleware, readiness и отмену реального RPC через `bufconn`. При заданном `TEST_DATABASE_URL` выполняются SQL-тесты Ledger в изолированных схемах. Сквозная проверка Compose проверяет HTTP → gRPC → PostgreSQL, bulk, ошибки, готовность и восстановление после остановки Ledger.
-
-Проверка ДЗ 12 выполнена на отдельном Compose-стенде: оба модуля прошли `-race`, включая SQL-тесты, и 30 HTTP-проверок прошли успешно. Проверены все шесть бизнес-операций, ошибки 400/409/500, `/ready` при остановке Ledger и БД, восстановление соединения и сохранение данных после `compose-down/up`. При блокировке таблицы расходов и `REQUEST_TIMEOUT=50ms` получен 504, SQL-ожидание прекратилось, heartbeat и работники завершились по `ctx.Done()`; после проверки возвращены 2s. Проверены все цели Make, включая генерацию protobuf и откат/повторное применение миграции на тестовой БД.
+[Порядок публикации на сервере](docs/deployment.md). [Результаты проверок и границы готовности](docs/verification.md).

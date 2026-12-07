@@ -19,7 +19,7 @@ func TestTimeoutMiddlewareSuccess(t *testing.T) {
 	t.Parallel()
 	type contextKey struct{}
 	parent := context.WithValue(context.Background(), contextKey{}, "request value")
-	request := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(parent)
+	request := authorizedRequest(http.MethodGet, "/", nil).WithContext(parent)
 	var child context.Context
 	before := time.Now()
 	handler := TimeoutMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -71,7 +71,7 @@ func TestTimeoutMiddlewareDiscardsPartialAndLateResponse(t *testing.T) {
 	response := httptest.NewRecorder()
 	returned := make(chan struct{})
 	go func() {
-		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
+		handler.ServeHTTP(response, authorizedRequest(http.MethodGet, "/", nil))
 		close(returned)
 	}()
 	var child context.Context
@@ -111,7 +111,7 @@ func TestTimeoutMiddlewareHonorsParentDeadline(t *testing.T) {
 		writeJSON(w, http.StatusOK, map[string]string{"message": "done"})
 	}))
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(parent))
+	handler.ServeHTTP(response, authorizedRequest(http.MethodGet, "/", nil).WithContext(parent))
 	if got := <-gotDeadline; !got.Equal(wantDeadline) {
 		t.Fatalf("deadline = %v, want earlier parent deadline %v", got, wantDeadline)
 	}
@@ -128,7 +128,7 @@ func TestTimeoutMiddlewareAlreadyCanceled(t *testing.T) {
 		t.Error("handler started with an already canceled request")
 	}))
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(parent))
+	handler.ServeHTTP(response, authorizedRequest(http.MethodGet, "/", nil).WithContext(parent))
 	assertTimeoutResponse(t, response, "request canceled")
 }
 
@@ -140,11 +140,12 @@ func TestTimeoutMiddlewarePropagatesPanicToJSONMiddleware(t *testing.T) {
 		panic("private panic details")
 	})))
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
+	handler.ServeHTTP(response, authorizedRequest(http.MethodGet, "/", nil))
 	assertInternalError(t, response)
 }
 
 type cancellationService struct {
+	ledgerv1.LedgerServiceClient
 	started  chan context.Context
 	finished chan struct{}
 }
@@ -187,10 +188,10 @@ func TestRegisteredAPIRoutesPropagateCancellation(t *testing.T) {
 			t.Parallel()
 			application := &cancellationService{started: make(chan context.Context, 1), finished: make(chan struct{})}
 			mux := http.NewServeMux()
-			NewHandler(application).RegisterRoutes(mux)
+			authorizedHandler(application).RegisterRoutes(mux)
 			parent, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			request := httptest.NewRequest(tt.method, tt.path, strings.NewReader(tt.body)).WithContext(parent)
+			request := authorizedRequest(tt.method, tt.path, strings.NewReader(tt.body)).WithContext(parent)
 			response := httptest.NewRecorder()
 			returned := make(chan struct{})
 			go func() {

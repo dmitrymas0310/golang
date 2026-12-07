@@ -20,6 +20,8 @@ func writeRPCError(w http.ResponseWriter, r *http.Request, err error) bool {
 	}
 	code := status.Code(err)
 	switch {
+	case code == codes.Unauthenticated:
+		writeJSON(w, http.StatusUnauthorized, errorResponse{Error: "invalid or expired token"})
 	case code == codes.InvalidArgument:
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: status.Convert(err).Message()})
 	case code == codes.FailedPrecondition || code == codes.Aborted:

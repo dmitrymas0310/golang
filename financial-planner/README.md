@@ -1,37 +1,20 @@
-# Сервисы Gateway и Ledger
+# Financial Planner
 
-[Полный запуск, переменные окружения, Makefile и примеры API](../README.md).
-
-```text
-HTTP → Gateway → gRPC → Ledger → PostgreSQL
-```
-
-Gateway содержит только HTTP DTO, middleware и gRPC-клиент. Ledger — отдельный процесс, который собирает бизнес-сервис и репозитории и реализует `LedgerService`. Домен, сервис и SQL-репозитории сохранены без изменения бизнес-правил.
+[Запуск, API, конфигурация и проверки](../README.md).
 
 ```text
-proto/ledger/v1/ledger.proto       # контракт находится в корне Git-репозитория
-financial-planner/
-├── gateway/
-│   ├── main.go                   # HTTP, gRPC-клиент, конфигурация и остановка
-│   ├── internal/api/             # HTTP DTO, маршруты и маппинг ошибок
-│   ├── internal/config/          # env: порты и таймауты
-│   ├── internal/ledgerclient/    # подключение и gRPC readiness
-│   └── ledger/v1/                # локальный сгенерированный пакет
-└── ledger/
-    ├── app.go, service.go        # фабрика и сборка зависимостей
-    ├── internal/domain/         # модели, валидация, контракты
-    ├── internal/service/        # бюджеты, расходы, отчёт и worker-pool
-    ├── internal/repository/pg/  # PostgreSQL через Context API
-    ├── internal/transport/grpc/ # серверные RPC и health
-    ├── ledger/v1/               # локальный сгенерированный пакет
-    ├── migrations/              # явные SQL-миграции Goose
-    └── cmd/ledger/              # gRPC на GRPC_PORT (50051)
+HTTP / Google Apps Script
+          ↓
+       Gateway ──gRPC── Auth ── PostgreSQL (auth_users)
+          └──────gRPC── Ledger ── PostgreSQL (budgets, expenses)
+                           └──── Redis (кеш отчётов)
 ```
 
-В Compose три сервиса: `db`, `ledger`, `gateway`. Gateway получает `LEDGER_ADDR`, Ledger — `DATABASE_URL`; внутри сети используются имена сервисов. `.env.example`, Makefile и Compose находятся в корне репозитория. Основной сценарий: `cp .env.example .env`, `make migrate-up`, `make compose-up`.
+- `gateway/internal/api`: HTTP DTO, JWT middleware, статусы, OpenAPI; `internal/authclient` и `internal/ledgerclient` владеют gRPC-соединениями.
+- `auth/internal/domain`: пользователь и контракт репозитория; `repository/pg`: PostgreSQL; `service`: регистрация, bcrypt и выдача JWT; `transport/grpc`: адаптер.
+- `ledger/internal/domain`: сущности, контракты и идентичность пользователя в context; `service`: бюджет, отчёты, CSV, worker-pool; `repository/pg`: SQL с фильтром user_id; `transport/grpc`: protobuf-адаптер.
+- `proto/auth/v1` и `proto/ledger/v1` находятся в корне Git-репозитория. Сгенерированные пакеты локальны для модулей.
 
-`/ping` проверяет HTTP-процесс; `/ready` вызывает gRPC Health API Ledger, который проверяет БД. `REQUEST_TIMEOUT` передаётся через HTTP → gRPC → SQL. Процессы останавливаются по `SIGINT`/`SIGTERM` и освобождают ресурсы.
+Gateway не импортирует Go-модули Auth/Ledger и не подключается к БД. Ledger повторно проверяет JWT, а user_id берёт из проверенного subject, не из HTTP DTO. Внутренние библиотечные вызовы без идентичности сохраняют прежнюю учебную область legacy; из сети она недоступна.
 
-Все HTTP-контракты бюджетов, расходов, отчёта и bulk сохранены. `ImportTransactions` вызывает прежний worker-pool в Ledger; Gateway только преобразует DTO и JSON. Статусы gRPC преобразуются в HTTP 400/409/504/500.
-
-`make test` проверяет оба модуля. `TEST_DATABASE_URL` включает SQL-тесты Ledger с временными схемами; Gateway не импортирует Ledger даже в тестах. `make proto` генерирует по два файла в каждом локальном пакете без третьего Go-модуля.
+Make, Compose, `.env.example`, Apps Script и примеры находятся в корне репозитория. `make compose-up` запускает db + redis + auth + ledger + gateway после миграций.

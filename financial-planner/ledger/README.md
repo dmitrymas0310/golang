@@ -4,6 +4,8 @@
 
 Ledger хранит бюджеты и расходы в PostgreSQL. `SetBudget` выполняет UPSERT по категории; добавление расхода проверяет бюджет в SQL-транзакции. Отчёты по категориям кешируются в Redis на **30 секунд**. Gateway вызывает Ledger по gRPC, сохраняя прежние HTTP-эндпойнты.
 
+Публичный gRPC-вход требует JWT_SECRET и Bearer-токен; user_id берётся из проверенного subject. Все PostgreSQL-репозитории и ключи кеша разделены по пользователю. Старые библиотечные вызовы без идентичности работают в области legacy. Полные команды регистрации, CSV и отчётов — в [корневом README](../../README.md).
+
 Нужны Go 1.27.0 и Docker. Команды подготовки ниже выполняются из каталога `financial-planner`.
 
 ## Доменный слой
@@ -164,6 +166,8 @@ docker exec cashcraft-redis redis-cli PING
 Задайте эти переменные в терминале нативного Ledger (Gateway они не нужны):
 
 ```bash
+# JWT_SECRET должен совпадать с секретом Auth/Gateway.
+export JWT_SECRET='вставьте случайный секрет из .env'
 export DATABASE_URL='postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable'
 export REDIS_ADDR='localhost:6379'
 export REDIS_DB='0'
@@ -206,51 +210,13 @@ go run ./cmd/ledger
 
 При старте выполняются `sql.Open("pgx", dsn)`, настройка пула (10 открытых, 5 простаивающих соединений, срок жизни 30 минут), `PingContext` и Redis `PING`. Успех виден по сообщению `Ledger gRPC server listening on 0.0.0.0:50051`. `GRPC_PORT` по умолчанию равен 50051; ошибка порта или подключения прерывает запуск. Миграции выполняются отдельно. Процесс работает до `SIGINT`/`SIGTERM`, при завершении начинает `GracefulStop`, через 5 секунд при необходимости вызывает `Stop` и освобождает ресурсы.
 
-`internal/transport/grpc.Server` реализует все шесть методов `LedgerServiceServer` и получает интерфейсы основного сервиса и отчётов через конструктор. Он преобразует protobuf-сообщения в доменные типы, передаёт `ctx` в сервис и преобразует результат обратно. Валидация, бюджет и конкурентная сводка остаются в `internal/service`. Статусы: `InvalidArgument` для валидации/диапазона дат, `FailedPrecondition` для бюджета, `Internal` для внутренних ошибок, `Canceled`/`DeadlineExceeded` для контекста. SQL-подробности клиенту не передаются. [Таблица статусов](../../README.md#ошибки-таймауты-и-завершение).
+`internal/transport/grpc.Server` реализует все девять методов `LedgerServiceServer` и получает интерфейсы основного сервиса и отчётов через конструктор. Он преобразует protobuf-сообщения в доменные типы, передаёт `ctx` в сервис и преобразует результат обратно. Валидация, бюджет и конкурентная сводка остаются в `internal/service`. Статусы: `InvalidArgument` для валидации/диапазона дат, `FailedPrecondition` для бюджета, `Internal` для внутренних ошибок, `Canceled`/`DeadlineExceeded` для контекста. SQL-подробности клиенту не передаются. [Таблица статусов](../../README.md#ошибки-таймауты-и-завершение).
 
 Данные сохраняются между запусками. Период бюджета не хранится в текущей SQL-схеме, поэтому поле `period` в HTTP-ответе остаётся пустой строкой.
 
 ## Проверка через Gateway и cURL
 
-В другом терминале задайте адрес Ledger и запустите из `financial-planner`:
-
-```bash
-cd gateway
-export LEDGER_ADDR=localhost:50051
-go run .
-```
-
-Выполняйте примеры на новой мигрированной БД:
-
-```bash
-curl -i http://localhost:8080/ping
-
-curl -i -X POST http://localhost:8080/api/budgets \
-  -H 'Content-Type: application/json' \
-  -d '{"category":"еда","limit":1000}'
-
-curl -i -X POST http://localhost:8080/api/transactions \
-  -H 'Content-Type: application/json' \
-  -d '{"amount":450,"category":"еда","description":"ланч","date":"2025-09-10"}'
-
-curl -i http://localhost:8080/api/budgets
-curl -i http://localhost:8080/api/transactions
-```
-
-Дважды запросите отчёт подряд:
-
-```bash
-curl -i 'http://localhost:8080/api/reports/summary?from=2025-09-01&to=2025-09-30'
-curl -i 'http://localhost:8080/api/reports/summary?from=2025-09-01&to=2025-09-30'
-```
-
-Оба запроса возвращают `200` и `{"еда":450}`. Если готового ключа ещё нет, в терминале Ledger первый запрос логируется как `report summary cache miss`, второй — как `report summary cache hit`. Ключ `report:summary:2025-09-01:2025-09-30` содержит JSON с TTL 30 секунд. Срок жизни можно посмотреть отдельно:
-
-```bash
-docker exec cashcraft-redis redis-cli TTL report:summary:2025-09-01:2025-09-30
-```
-
-После истечения TTL следующий запрос пересчитывает отчёт через SQL. Обе границы диапазона включены. После добавления расходов старый отчёт может сохраняться до истечения TTL. При недоступном Redis используется PostgreSQL.
+Используйте [актуальные защищённые примеры](../../README.md#авторизация-и-api): сначала зарегистрируйтесь, затем передавайте JWT в Authorization. Кеш включён в Compose; повторный отчёт показывает cache hit/miss в логах Ledger. CSV и расширенный отчёт описаны там же.
 
 ## Тесты
 
@@ -277,4 +243,8 @@ Unit-тесты `ReportService` используют только подстав
 
 ## Управление и конфигурация
 
-Из корня: `make migrate-up`, `make compose-up`, `make logs`, `make test`. `GRPC_PORT` по умолчанию 50051, `STARTUP_TIMEOUT` и `SHUTDOWN_TIMEOUT` — 5s. При старте регистрируются шесть бизнес-RPC и стандартный gRPC Health API. `ImportTransactions` принимает массив и число воркеров и вызывает существующий сервис без переноса бизнес-правил в транспорт. Health Check проверяет доступ к БД через сервис. Полный список env и HTTP-примеры находятся в [корневом README](../../README.md).
+Из корня: `make migrate-up`, `make compose-up`, `make logs`, `make test`. `GRPC_PORT` по умолчанию 50051, `STARTUP_TIMEOUT` и `SHUTDOWN_TIMEOUT` — 5s. При старте регистрируются девять бизнес-RPC и стандартный gRPC Health API. `ImportTransactions` принимает массив и число воркеров и вызывает существующий сервис без переноса бизнес-правил в транспорт. Health Check проверяет доступ к БД через сервис. Полный список env и HTTP-примеры находятся в [корневом README](../../README.md).
+
+## CSV и расширенный отчёт
+
+`service.ImportCSV` разбирает документ до сохранения, сохраняет исходные индексы записей и вызывает существующий пул импорта. `ExportCSV` формирует CSV текущего пользователя. `service.Details` объединяет сводку с бюджетами и считает общий итог и процент использования. Транспорт вызывает эти операции через новые RPC, HTTP DTO остаются в Gateway. Миграция 00003 создаёт auth_users и user_id в бизнес-таблицах; она не переносит старые данные новым аккаунтам.

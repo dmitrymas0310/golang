@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"gateway/internal/api"
+	"gateway/internal/security"
 	pb "gateway/ledger/v1"
+	"github.com/golang-jwt/jwt/v5"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -63,8 +65,15 @@ func assertHTTPJSON(t *testing.T, handler http.Handler, method, path, body strin
 }
 func handler(client pb.LedgerServiceClient, options ...api.Option) http.Handler {
 	mux := http.NewServeMux()
+	verifier, _ := security.New(testSecret)
+	options = append([]api.Option{api.WithAuth(nil, verifier)}, options...)
 	api.NewHandler(client, options...).RegisterRoutes(mux)
-	return api.JSONMiddleware(mux)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" {
+			r.Header.Set("Authorization", "Bearer "+testToken())
+		}
+		api.JSONMiddleware(mux).ServeHTTP(w, r)
+	})
 }
 
 type contextKey struct{}
@@ -211,4 +220,11 @@ func TestRequestTimeoutOption(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("RPC did not observe cancellation")
 	}
+}
+
+const testSecret = "test-only-secret-at-least-thirty-two-bytes"
+
+func testToken() string {
+	token, _ := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{Subject: "11111111111111111111111111111111", Issuer: "financial-planner-auth", Audience: jwt.ClaimStrings{"financial-planner"}, ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour))}).SignedString([]byte(testSecret))
+	return token
 }

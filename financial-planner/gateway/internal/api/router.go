@@ -5,14 +5,18 @@ import (
 	"net/http"
 	"time"
 
+	authv1 "gateway/auth/v1"
+	"gateway/internal/security"
 	ledgerv1 "gateway/ledger/v1"
 )
 
 // Handler обслуживает HTTP API через переданный gRPC-клиент Ledger.
 type Handler struct {
-	client  ledgerv1.LedgerServiceClient
-	timeout time.Duration
-	ready   func(context.Context) error
+	auth     authv1.AuthServiceClient
+	verifier *security.Verifier
+	client   ledgerv1.LedgerServiceClient
+	timeout  time.Duration
+	ready    func(context.Context) error
 }
 
 type Option func(*Handler)
@@ -37,10 +41,18 @@ func NewHandler(client ledgerv1.LedgerServiceClient, options ...Option) *Handler
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	rootRoutes := http.NewServeMux()
 	rootRoutes.HandleFunc("/ping", ping)
+	rootRoutes.HandleFunc("GET /openapi.json", openAPI)
 	rootRoutes.HandleFunc("GET /ready", h.readiness)
+	if h.auth != nil {
+		rootRoutes.HandleFunc("POST /auth/register", func(w http.ResponseWriter, r *http.Request) { h.credentials(w, r, true) })
+		rootRoutes.HandleFunc("POST /auth/login", func(w http.ResponseWriter, r *http.Request) { h.credentials(w, r, false) })
+	}
 
 	routes := http.NewServeMux()
 	routes.HandleFunc("GET /transactions", h.listTransactions)
+	routes.HandleFunc("GET /transactions/export.csv", h.exportCSV)
+	routes.HandleFunc("POST /transactions/import.csv", h.importCSV)
+	routes.HandleFunc("GET /reports/details", h.reportDetails)
 	routes.HandleFunc("POST /transactions", h.createTransaction)
 	routes.HandleFunc("POST /transactions/bulk", h.importTransactions)
 	routes.HandleFunc("GET /budgets", h.listBudgets)
@@ -48,7 +60,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	routes.HandleFunc("PUT /budgets", notImplemented)
 	routes.HandleFunc("GET /reports/summary", h.reportSummary)
 
-	rootRoutes.Handle("/api/", http.StripPrefix("/api", routes))
+	rootRoutes.Handle("/api/", http.StripPrefix("/api", h.authenticate(routes)))
 	mux.Handle("/", timeoutMiddleware(rootRoutes, h.timeout))
 }
 

@@ -16,6 +16,7 @@ import (
 	healthv1 "google.golang.org/grpc/health/grpc_health_v1"
 
 	"ledger"
+	"ledger/internal/security"
 	grpcserver "ledger/internal/transport/grpc"
 	ledgerv1 "ledger/ledger/v1"
 )
@@ -41,6 +42,10 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	verifier, err := security.New(os.Getenv("JWT_SECRET"))
+	if err != nil {
+		return err
+	}
 	startupCtx, cancel := context.WithTimeout(ctx, startupTimeout)
 	application, closeFn, err := ledger.Open(startupCtx)
 	cancel()
@@ -53,7 +58,7 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("listen Ledger gRPC: %w", err)
 	}
 	defer listener.Close()
-	server := grpc.NewServer()
+	server := grpc.NewServer(grpc.UnaryInterceptor(verifier.Unary))
 	defer server.Stop()
 	ledgerv1.RegisterLedgerServiceServer(server, grpcserver.NewServer(application))
 	healthv1.RegisterHealthServer(server, grpcserver.NewHealthServer(application))
