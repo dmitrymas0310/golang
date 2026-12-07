@@ -1,6 +1,6 @@
 package api
 
-import "ledger"
+import ledgerv1 "gateway/ledger/v1"
 
 type CreateBudgetRequest struct {
 	Category string  `json:"category"`
@@ -13,17 +13,17 @@ type BudgetResponse struct {
 	Period   string  `json:"period"`
 }
 
-func (request CreateBudgetRequest) ToDomain() ledger.Budget {
-	return ledger.Budget{
+func (request CreateBudgetRequest) ToProto() *ledgerv1.CreateBudgetRequest {
+	return &ledgerv1.CreateBudgetRequest{
 		Category: request.Category,
 		Limit:    request.Limit,
 	}
 }
 
-func NewBudgetResponse(budget ledger.Budget) BudgetResponse {
+func NewBudgetResponse(budget *ledgerv1.Budget) BudgetResponse {
 	return BudgetResponse{
-		Category: budget.Category,
-		Limit:    budget.Limit,
-		Period:   budget.Period,
+		Category: budget.GetCategory(),
+		Limit:    budget.GetLimit(),
+		Period:   budget.GetPeriod(),
 	}
 }

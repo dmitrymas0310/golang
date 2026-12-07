@@ -1,14 +1,14 @@
-name: financial-planner
+name: ${COMPOSE_PROJECT_NAME:-financial-planner}
 
 services:
   db:
-    image: postgres:18
+    image: ${POSTGRES_IMAGE:-postgres:18}
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: cashapp
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-cashapp}
     ports:
-      - "127.0.0.1:5432:5432"
+      - "${DB_BIND_ADDR:-127.0.0.1}:${DB_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql
     healthcheck:
@@ -18,24 +18,53 @@ services:
       retries: 10
       start_period: 5s
 
-  gateway:
-    image: financial-planner-gateway:local
+  ledger:
+    image: financial-planner-ledger:local
     build:
       context: ./financial-planner
-      dockerfile: gateway/Dockerfile
-    ports:
-      - "8080:8080"
+      dockerfile: ledger/Dockerfile
     environment:
-      DATABASE_URL: postgres://postgres:postgres@db:5432/cashapp?sslmode=disable
+      DATABASE_URL: ${LEDGER_DATABASE_URL:-postgres://postgres:postgres@db:5432/cashapp?sslmode=disable}
+      GRPC_PORT: ${GRPC_PORT:-50051}
+      STARTUP_TIMEOUT: ${STARTUP_TIMEOUT:-5s}
+      SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-5s}
+      REDIS_ADDR: ${REDIS_ADDR:-localhost:6379}
+      REDIS_DB: ${REDIS_DB:-0}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    expose:
+      - "${GRPC_PORT:-50051}"
     depends_on:
       db:
         condition: service_healthy
+    stop_grace_period: ${STOP_GRACE_PERIOD:-10s}
+
+  gateway:
+    image: financial-planner-gateway:local
+    build:
+      context: ./financial-planner/gateway
+    ports:
+      - "${HTTP_BIND_ADDR:-0.0.0.0}:${HTTP_PORT:-8080}:${HTTP_PORT:-8080}"
+    environment:
+      LEDGER_ADDR: ${LEDGER_COMPOSE_ADDR:-ledger:50051}
+      HTTP_PORT: ${HTTP_PORT:-8080}
+      REQUEST_TIMEOUT: ${REQUEST_TIMEOUT:-2s}
+      STARTUP_TIMEOUT: ${STARTUP_TIMEOUT:-5s}
+      SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-5s}
+      READINESS_TIMEOUT: ${READINESS_TIMEOUT:-500ms}
+      READ_HEADER_TIMEOUT: ${READ_HEADER_TIMEOUT:-5s}
+      IDLE_TIMEOUT: ${IDLE_TIMEOUT:-60s}
+    depends_on:
+      db:
+        condition: service_healthy
+      ledger:
+        condition: service_started
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8080/ping"]
-      interval: 10s
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:$$HTTP_PORT/ready"]
+      interval: 5s
       timeout: 3s
-      retries: 5
+      retries: 10
       start_period: 5s
+    stop_grace_period: ${STOP_GRACE_PERIOD:-10s}
 
 volumes:
   postgres_data:

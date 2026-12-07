@@ -2,23 +2,19 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"io"
-	"log"
 	"net/http"
 
-	"ledger"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func (h *Handler) listBudgets(w http.ResponseWriter, r *http.Request) {
-	budgets, err := h.service.ListBudgets(r.Context())
-	if err != nil {
-		log.Printf("failed to list budgets: %v", err)
-		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal server error"})
+	budgets, err := h.client.ListBudgets(r.Context(), &emptypb.Empty{})
+	if writeRPCError(w, r, err) {
 		return
 	}
-	response := make([]BudgetResponse, 0, len(budgets))
-	for _, budget := range budgets {
+	response := make([]BudgetResponse, 0, len(budgets.GetBudgets()))
+	for _, budget := range budgets.GetBudgets() {
 		response = append(response, NewBudgetResponse(budget))
 	}
 	writeJSON(w, http.StatusOK, response)
@@ -36,14 +32,8 @@ func (h *Handler) createBudget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	budget := request.ToDomain()
-	if err := h.service.SetBudget(r.Context(), budget); err != nil {
-		if errors.Is(err, ledger.ErrValidation) {
-			writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
-			return
-		}
-		log.Printf("failed to set budget: %v", err)
-		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal server error"})
+	budget, err := h.client.SetBudget(r.Context(), request.ToProto())
+	if writeRPCError(w, r, err) {
 		return
 	}
 

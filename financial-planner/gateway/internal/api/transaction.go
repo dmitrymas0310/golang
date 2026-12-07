@@ -1,6 +1,6 @@
 package api
 
-import "ledger"
+import ledgerv1 "gateway/ledger/v1"
 
 type CreateTransactionRequest struct {
 	Amount      float64 `json:"amount"`
@@ -10,15 +10,15 @@ type CreateTransactionRequest struct {
 }
 
 type TransactionResponse struct {
-	ID          int     `json:"id"`
+	ID          int64   `json:"id"`
 	Amount      float64 `json:"amount"`
 	Category    string  `json:"category"`
 	Description string  `json:"description"`
 	Date        string  `json:"date"`
 }
 
-func (request CreateTransactionRequest) ToDomain() ledger.Transaction {
-	return ledger.Transaction{
+func (request CreateTransactionRequest) ToProto() *ledgerv1.CreateTransactionRequest {
+	return &ledgerv1.CreateTransactionRequest{
 		Amount:      request.Amount,
 		Category:    request.Category,
 		Description: request.Description,
@@ -26,12 +26,12 @@ func (request CreateTransactionRequest) ToDomain() ledger.Transaction {
 	}
 }
 
-func NewTransactionResponse(transaction ledger.Transaction) TransactionResponse {
+func NewTransactionResponse(transaction *ledgerv1.Transaction) TransactionResponse {
 	return TransactionResponse{
-		ID:          transaction.ID,
-		Amount:      transaction.Amount,
-		Category:    transaction.Category,
-		Description: transaction.Description,
-		Date:        transaction.Date,
+		ID:          transaction.GetId(),
+		Amount:      transaction.GetAmount(),
+		Category:    transaction.GetCategory(),
+		Description: transaction.GetDescription(),
+		Date:        transaction.GetDate(),
 	}
 }

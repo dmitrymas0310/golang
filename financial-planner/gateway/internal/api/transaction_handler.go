@@ -2,23 +2,19 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"io"
-	"log"
 	"net/http"
 
-	"ledger"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func (h *Handler) listTransactions(w http.ResponseWriter, r *http.Request) {
-	transactions, err := h.service.ListTransactions(r.Context())
-	if err != nil {
-		log.Printf("failed to list transactions: %v", err)
-		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal server error"})
+	transactions, err := h.client.ListTransactions(r.Context(), &emptypb.Empty{})
+	if writeRPCError(w, r, err) {
 		return
 	}
-	response := make([]TransactionResponse, 0, len(transactions))
-	for _, tx := range transactions {
+	response := make([]TransactionResponse, 0, len(transactions.GetTransactions()))
+	for _, tx := range transactions.GetTransactions() {
 		response = append(response, NewTransactionResponse(tx))
 	}
 	writeJSON(w, http.StatusOK, response)
@@ -36,19 +32,8 @@ func (h *Handler) createTransaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tx := request.ToDomain()
-	created, err := h.service.AddTransaction(r.Context(), tx)
-	if err != nil {
-		if errors.Is(err, ledger.ErrValidation) {
-			writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
-			return
-		}
-		if errors.Is(err, ledger.ErrBudgetExceeded) {
-			writeJSON(w, http.StatusConflict, errorResponse{Error: "budget exceeded"})
-			return
-		}
-		log.Printf("failed to add transaction: %v", err)
-		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal server error"})
+	created, err := h.client.AddTransaction(r.Context(), request.ToProto())
+	if writeRPCError(w, r, err) {
 		return
 	}
 

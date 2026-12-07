@@ -6,8 +6,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"ledger/testutil"
 )
 
 func TestJSONResponses(t *testing.T) {
@@ -18,7 +16,7 @@ func TestJSONResponses(t *testing.T) {
 
 func testJSONRoutingResponses(t *testing.T) {
 	mux := http.NewServeMux()
-	NewHandler(testutil.UnavailableService(t)).RegisterRoutes(mux)
+	NewHandler(nil).RegisterRoutes(mux)
 	handler := JSONMiddleware(mux)
 
 	tests := []struct {

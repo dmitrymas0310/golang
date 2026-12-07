@@ -22,6 +22,7 @@ func TestArchitectureDependencies(t *testing.T) {
 		{"domain", "internal/domain", []string{"ledger/internal/domain"}, false, false},
 		{"service", "internal/service", []string{"ledger/internal/domain", "ledger/internal/service"}, false, false},
 		{"repository", "internal/repository", []string{"ledger/internal/domain", "ledger/internal/repository"}, true, false},
+		{"grpc transport", "internal/transport/grpc", []string{"ledger/internal/domain", "ledger/internal/service", "ledger/ledger/v1"}, false, false},
 		{"gateway", "../gateway", []string{"gateway"}, false, true},
 	}
 	for _, rule := range rules {
@@ -34,7 +35,7 @@ func TestArchitectureDependencies(t *testing.T) {
 					}
 					allowed := true
 					if moduleImport(importPath, "ledger") || moduleImport(importPath, "gateway") {
-						allowed = rule.name == "gateway" && importPath == "ledger"
+						allowed = false
 						for _, prefix := range rule.allowedLocal {
 							allowed = allowed || moduleImport(importPath, prefix)
 						}
@@ -48,9 +49,6 @@ func TestArchitectureDependencies(t *testing.T) {
 					if !allowed {
 						t.Errorf("%s: %s layer must not import %s", path, rule.name, importPath)
 					}
-				}
-				if rule.name == "gateway" {
-					checkGatewayFacade(t, path, file)
 				}
 			})
 		})
@@ -81,46 +79,6 @@ func storageImport(path string) bool {
 		}
 	}
 	return false
-}
-
-func checkGatewayFacade(t *testing.T, path string, file *ast.File) {
-	t.Helper()
-	alias := ""
-	for _, spec := range file.Imports {
-		if spec.Path.Value != `"ledger"` {
-			continue
-		}
-		alias = "ledger"
-		if spec.Name != nil {
-			alias = spec.Name.Name
-		}
-		if alias == "." {
-			t.Errorf("%s: dot import hides Ledger dependencies", path)
-			return
-		}
-	}
-	if alias == "" {
-		return
-	}
-	// Gateway использует только фабрику, интерфейс, типы данных и ошибки.
-	allowed := map[string]bool{
-		"Open": true, "Service": true,
-		"Budget": true, "Transaction": true, "ReportSummary": true,
-		"BulkImportResult": true, "BulkImportError": true,
-		"DefaultImportWorkers": true, "MaxImportWorkers": true,
-		"ErrValidation": true, "ErrBudgetExceeded": true, "ErrInvalidReportRange": true,
-	}
-	ast.Inspect(file, func(node ast.Node) bool {
-		selector, ok := node.(*ast.SelectorExpr)
-		if !ok {
-			return true
-		}
-		qualifier, ok := selector.X.(*ast.Ident)
-		if ok && qualifier.Name == alias && !allowed[selector.Sel.Name] {
-			t.Errorf("%s: Gateway must not access ledger.%s", path, selector.Sel.Name)
-		}
-		return true
-	})
 }
 
 func walkProductionGo(t *testing.T, dir string, check func(string, *ast.File)) {

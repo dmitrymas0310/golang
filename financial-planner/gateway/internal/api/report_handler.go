@@ -1,13 +1,10 @@
 package api
 
 import (
-	"context"
-	"errors"
-	"log"
 	"net/http"
 	"time"
 
-	"ledger"
+	ledgerv1 "gateway/ledger/v1"
 )
 
 func (h *Handler) reportSummary(w http.ResponseWriter, r *http.Request) {
@@ -20,22 +17,8 @@ func (h *Handler) reportSummary(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
 		return
 	}
-	summary, err := h.service.GetReportSummary(r.Context(), interval.from.Format(time.DateOnly), interval.to.Format(time.DateOnly))
-	if contextErr := r.Context().Err(); contextErr != nil {
-		writeRequestTimeout(w, contextErr)
-		return
-	}
-	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			writeRequestTimeout(w, err)
-			return
-		}
-		if errors.Is(err, ledger.ErrInvalidReportRange) {
-			writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
-			return
-		}
-		log.Printf("failed to get report summary: %v", err)
-		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal server error"})
+	summary, err := h.client.GetReportSummary(r.Context(), &ledgerv1.ReportSummaryRequest{From: interval.from.Format(time.DateOnly), To: interval.to.Format(time.DateOnly)})
+	if writeRPCError(w, r, err) {
 		return
 	}
 	writeJSON(w, http.StatusOK, NewReportSummaryResponse(summary))

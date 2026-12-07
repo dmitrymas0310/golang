@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"ledger"
+	ledgerv1 "gateway/ledger/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func TestTimeoutMiddlewareSuccess(t *testing.T) {
@@ -153,24 +155,23 @@ func (s *cancellationService) wait(ctx context.Context) error {
 	close(s.finished)
 	return ctx.Err()
 }
-func (s *cancellationService) SetBudget(ctx context.Context, _ ledger.Budget) error {
-	return s.wait(ctx)
-}
-func (s *cancellationService) ListBudgets(ctx context.Context) ([]ledger.Budget, error) {
+func (s *cancellationService) SetBudget(ctx context.Context, _ *ledgerv1.CreateBudgetRequest, _ ...grpc.CallOption) (*ledgerv1.Budget, error) {
 	return nil, s.wait(ctx)
 }
-func (s *cancellationService) AddTransaction(ctx context.Context, _ ledger.Transaction) (ledger.Transaction, error) {
-	return ledger.Transaction{}, s.wait(ctx)
-}
-func (s *cancellationService) ListTransactions(ctx context.Context) ([]ledger.Transaction, error) {
+func (s *cancellationService) ListBudgets(ctx context.Context, _ *emptypb.Empty, _ ...grpc.CallOption) (*ledgerv1.ListBudgetsResponse, error) {
 	return nil, s.wait(ctx)
 }
-func (s *cancellationService) GetReportSummary(ctx context.Context, _, _ string) ([]ledger.ReportSummary, error) {
+func (s *cancellationService) AddTransaction(ctx context.Context, _ *ledgerv1.CreateTransactionRequest, _ ...grpc.CallOption) (*ledgerv1.Transaction, error) {
 	return nil, s.wait(ctx)
 }
-
-func (s *cancellationService) ImportTransactions(ctx context.Context, _ []ledger.Transaction, _ int) (ledger.BulkImportResult, error) {
-	return ledger.BulkImportResult{}, s.wait(ctx)
+func (s *cancellationService) ListTransactions(ctx context.Context, _ *emptypb.Empty, _ ...grpc.CallOption) (*ledgerv1.ListTransactionsResponse, error) {
+	return nil, s.wait(ctx)
+}
+func (s *cancellationService) GetReportSummary(ctx context.Context, _ *ledgerv1.ReportSummaryRequest, _ ...grpc.CallOption) (*ledgerv1.ReportSummaryResponse, error) {
+	return nil, s.wait(ctx)
+}
+func (s *cancellationService) ImportTransactions(ctx context.Context, _ *ledgerv1.BulkImportRequest, _ ...grpc.CallOption) (*ledgerv1.BulkImportResponse, error) {
+	return nil, s.wait(ctx)
 }
 
 func TestRegisteredAPIRoutesPropagateCancellation(t *testing.T) {

@@ -1,10 +1,10 @@
 package api
 
-import (
-	"context"
-	"errors"
+import ledgerv1 "gateway/ledger/v1"
 
-	"ledger"
+const (
+	DefaultImportWorkers = 4
+	MaxImportWorkers     = 32
 )
 
 // BulkImportErrorResponse — исходный индекс элемента и сообщение для клиента.
@@ -21,25 +21,14 @@ type BulkImportResponse struct {
 	Errors   []BulkImportErrorResponse `json:"errors"`
 }
 
-func newBulkImportResponse(result ledger.BulkImportResult) BulkImportResponse {
+func newBulkImportResponse(result *ledgerv1.BulkImportResponse) BulkImportResponse {
 	response := BulkImportResponse{
-		Accepted: result.Accepted,
-		Rejected: result.Rejected,
-		Errors:   make([]BulkImportErrorResponse, 0, len(result.Errors)),
+		Accepted: int(result.GetAccepted()),
+		Rejected: int(result.GetRejected()),
+		Errors:   make([]BulkImportErrorResponse, 0, len(result.GetErrors())),
 	}
-	for _, failure := range result.Errors {
-		message := "internal server error"
-		switch {
-		case errors.Is(failure.Err, ledger.ErrValidation):
-			message = failure.Err.Error()
-		case errors.Is(failure.Err, ledger.ErrBudgetExceeded):
-			message = "budget exceeded"
-		case errors.Is(failure.Err, context.Canceled):
-			message = "request canceled"
-		case errors.Is(failure.Err, context.DeadlineExceeded):
-			message = "request timed out"
-		}
-		response.Errors = append(response.Errors, BulkImportErrorResponse{Index: failure.Index, Error: message})
+	for _, failure := range result.GetErrors() {
+		response.Errors = append(response.Errors, BulkImportErrorResponse{Index: int(failure.GetIndex()), Error: failure.GetError()})
 	}
 	return response
 }

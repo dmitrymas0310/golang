@@ -2,41 +2,81 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"gateway/internal/api"
-	"ledger"
+	"gateway/internal/config"
+	"gateway/internal/ledgerclient"
 )
 
 func main() {
-	if err := run(); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	application, closeFn, err := ledger.Open(ctx)
+func run(ctx context.Context) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	startupCtx, cancel := context.WithTimeout(ctx, cfg.StartupTimeout)
+	client, err := ledgerclient.Open(startupCtx, cfg.LedgerAddr)
 	cancel()
 	if err != nil {
 		return fmt.Errorf("Gateway Ledger initialization failed: %w", err)
 	}
-	defer closeFn()
-	log.Println("Gateway Ledger service initialized")
+	defer client.Close()
+	log.Printf("Gateway connected to Ledger gRPC: LEDGER_ADDR=%s", cfg.LedgerAddr)
 
 	mux := http.NewServeMux()
-	api.NewHandler(application).RegisterRoutes(mux)
-
-	addr := ":8080"
-
-	log.Printf("Gateway server started on http://localhost%s", addr)
-
-	handler := api.LoggingMiddleware(api.JSONMiddleware(mux))
-	if err := http.ListenAndServe(addr, handler); err != nil {
-		return fmt.Errorf("Gateway HTTP server failed: %w", err)
+	ready := func(ctx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, cfg.ReadinessTimeout)
+		defer cancel()
+		return client.Ready(ctx)
 	}
-	return nil
+	api.NewHandler(client, api.WithRequestTimeout(cfg.RequestTimeout), api.WithReadiness(ready)).RegisterRoutes(mux)
+	listener, err := net.Listen("tcp", net.JoinHostPort("", cfg.HTTPPort))
+	if err != nil {
+		return fmt.Errorf("listen Gateway HTTP: %w", err)
+	}
+	defer listener.Close()
+	server := &http.Server{Handler: api.LoggingMiddleware(api.JSONMiddleware(mux)), ReadHeaderTimeout: cfg.ReadHeaderTimeout, IdleTimeout: cfg.IdleTimeout}
+	defer server.Close()
+	log.Printf("Gateway server started on %s", listener.Addr())
+	return serveHTTP(ctx, server, listener, cfg.ShutdownTimeout)
+}
+
+func serveHTTP(ctx context.Context, server *http.Server, listener net.Listener, timeout time.Duration) error {
+	result := make(chan error, 1)
+	go func() { result <- server.Serve(listener) }()
+	select {
+	case err := <-result:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			log.Printf("Gateway forced shutdown: %v", err)
+			server.Close()
+		}
+		err := <-result
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	}
 }

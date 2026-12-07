@@ -1,0 +1,6 @@
+.env
+.env.*
+cover.out
+cover.html
+*.log
+bin

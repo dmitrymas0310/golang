@@ -1,25 +1,43 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"time"
 
-	"ledger"
+	ledgerv1 "gateway/ledger/v1"
 )
 
-// Handler обслуживает HTTP API через переданный интерфейс приложения.
+// Handler обслуживает HTTP API через переданный gRPC-клиент Ledger.
 type Handler struct {
-	service ledger.Service
+	client  ledgerv1.LedgerServiceClient
+	timeout time.Duration
+	ready   func(context.Context) error
 }
 
-// NewHandler создаёт HTTP-обработчики. Сервис должен быть инициализирован вызывающим кодом.
-func NewHandler(application ledger.Service) *Handler {
-	return &Handler{service: application}
+type Option func(*Handler)
+
+func WithRequestTimeout(timeout time.Duration) Option {
+	return func(h *Handler) { h.timeout = timeout }
+}
+func WithReadiness(ready func(context.Context) error) Option {
+	return func(h *Handler) { h.ready = ready }
+}
+
+// NewHandler получает gRPC-клиент, соединением владеет вызывающий код.
+func NewHandler(client ledgerv1.LedgerServiceClient, options ...Option) *Handler {
+	h := &Handler{client: client, timeout: DefaultRequestTimeout}
+	for _, option := range options {
+		option(h)
+	}
+	return h
 }
 
 // RegisterRoutes подключает маршруты Gateway с общим таймаутом запросов.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	rootRoutes := http.NewServeMux()
 	rootRoutes.HandleFunc("/ping", ping)
+	rootRoutes.HandleFunc("GET /ready", h.readiness)
 
 	routes := http.NewServeMux()
 	routes.HandleFunc("GET /transactions", h.listTransactions)
@@ -31,7 +49,15 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	routes.HandleFunc("GET /reports/summary", h.reportSummary)
 
 	rootRoutes.Handle("/api/", http.StripPrefix("/api", routes))
-	mux.Handle("/", TimeoutMiddleware(rootRoutes))
+	mux.Handle("/", timeoutMiddleware(rootRoutes, h.timeout))
+}
+
+func (h *Handler) readiness(w http.ResponseWriter, r *http.Request) {
+	if h.ready == nil || h.ready(r.Context()) != nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "service not ready"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 }
 
 func notImplemented(w http.ResponseWriter, r *http.Request) {
