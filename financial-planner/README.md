@@ -1,5 +1,7 @@
 # Сервисы Gateway и Ledger
 
+Для контейнерного стенда Gateway + PostgreSQL используйте [инструкции Docker Compose в корневом README](../README.md#docker-compose-gateway-и-postgresql-дз-11). Compose находится в корне Git-репозитория, Dockerfile — в `gateway/` и `ledger/`. Оба образа собираются с контекстом этого каталога; в Compose запускаются только `db` и `gateway`, миграции Goose выполняются отдельно.
+
 Проект содержит два Go-модуля:
 
 - `financial-planner/gateway` — HTTP-сервис Gateway;

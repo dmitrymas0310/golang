@@ -6,7 +6,117 @@
 
 Новая [структура каталогов и слоёв](financial-planner/README.md#структура-и-слои) включает домен, сервис и PostgreSQL-репозитории. Gateway получает готовый `ledger.Service` через `ledger.Open(ctx)`, передаёт его в `api.NewHandler` и освобождает ресурсы через `defer closeFn()`.
 
+## Docker Compose: Gateway и PostgreSQL (ДЗ 11)
+
+В корне репозитория находится [docker-compose.yml](docker-compose.yml) с двумя сервисами: `db` (`postgres:18`) и `gateway`. Ledger подключён к Gateway как библиотека; его отдельный образ собирается из [ledger/Dockerfile](financial-planner/ledger/Dockerfile) и в Compose не запускается.
+
+Оба Dockerfile используют multi-stage build: официальный `golang:1.27-alpine` соответствует версии в `go.mod`, бинарь собирается с `CGO_ENABLED=0` и `-ldflags="-s -w"`, затем копируется в `alpine:3.24`. В runtime установлены CA-сертификаты, приложение работает от пользователя `app`. Контекст сборки — весь каталог `financial-planner`, потому что Gateway использует `replace ledger => ../ledger`. Файлы модулей копируются до исходников, чтобы кешировать `go mod download`.
+
+Потребуются Docker с Compose и [Goose](#миграции-postgresql) на хосте. Выполняйте команды из корня репозитория. Данные локального стенда: пользователь `postgres`, пароль `postgres`, БД `cashapp`.
+
+**1. Запустить PostgreSQL и дождаться healthcheck:**
+
+```bash
+docker compose config --quiet
+docker compose up -d --wait db
+docker compose ps db
+```
+
+`--wait` ожидает `healthy`. Healthcheck выполняет `pg_isready`; порт БД опубликован на `127.0.0.1:5432`. Данные PostgreSQL 18 сохраняются в именованном томе `postgres_data`, подключённом к `/var/lib/postgresql` ([документация образа](https://hub.docker.com/_/postgres)).
+
+**2. Явно применить миграции с хоста:**
+
+```bash
+export DATABASE_URL='postgres://postgres:postgres@localhost:5432/cashapp?sslmode=disable'
+goose -dir financial-planner/ledger/migrations postgres "$DATABASE_URL" up
+goose -dir financial-planner/ledger/migrations postgres "$DATABASE_URL" status
+```
+
+Внутри сети Compose Gateway обращается к БД по имени **`db:5432`**, а Goose с хоста — через **`localhost:5432`**. Имя БД в обоих DSN — `cashapp`. Миграции выполняются этим отдельным шагом; фабрика Ledger и запуск контейнера их не запускают.
+
+**3. Собрать и запустить Gateway:**
+
+```bash
+docker compose up -d --build --wait gateway
+docker compose ps
+docker compose logs gateway
+```
+
+Оба сервиса должны иметь статус `healthy`. `gateway` зависит от `db` с `condition: service_healthy`; его собственный healthcheck вызывает `wget -qO- http://localhost:8080/ping` внутри контейнера. HTTP опубликован на `8080:8080`. В стенде только два сервиса, поэтому необязательный Redis недоступен: сообщение об этом в логе ожидаемо, отчёты рассчитываются через PostgreSQL.
+
+**4. Проверить API с хоста (примеры для новой БД):**
+
+```bash
+curl -i http://localhost:8080/ping
+
+curl -i -X POST http://localhost:8080/api/budgets \
+  -H 'Content-Type: application/json' \
+  -d '{"category":"еда","limit":1000}'
+curl -i http://localhost:8080/api/budgets
+
+curl -i -X POST http://localhost:8080/api/transactions \
+  -H 'Content-Type: application/json' \
+  -d '{"amount":450,"category":"еда","description":"ланч","date":"2026-11-02"}'
+curl -i http://localhost:8080/api/transactions
+curl -i 'http://localhost:8080/api/reports/summary?from=2026-11-01&to=2026-11-30'
+
+curl -i -X POST 'http://localhost:8080/api/transactions/bulk?workers=4' \
+  -H 'Content-Type: application/json' \
+  -d '[
+    {"amount":50,"category":"еда","date":"2026-11-03"},
+    {"amount":0,"category":"еда","date":"2026-11-03"},
+    {"amount":100,"category":"транспорт","date":"2026-11-03"}
+  ]'
+curl -i 'http://localhost:8080/api/reports/summary?from=2026-11-01&to=2026-11-30'
+```
+
+`/ping` возвращает `200` и `{"message":"pong"}`. Создание бюджета и одиночной транзакции — `201`, списки и отчёт — `200`. Первый отчёт содержит `{"еда":450}`. Bulk возвращает `200` и `{"accepted":2,"rejected":1,"errors":[{"index":1,"error":"transaction amount must be greater than zero"}]}`; последний отчёт — `{"еда":500,"транспорт":100}`. В Compose Redis отсутствует, поэтому повторная сводка сразу учитывает новые записи.
+
+**5. Проверить HTTP из контейнера:**
+
+```bash
+docker compose exec gateway wget -qO- http://localhost:8080/ping
+docker compose exec gateway wget -qO- 'http://localhost:8080/api/reports/summary?from=2026-11-01&to=2026-11-30'
+```
+
+Остановка стенда с сохранением данных:
+
+```bash
+docker compose down
+```
+
+### Отдельная проверка docker build / docker run
+
+Из корня репозитория соберите оба образа:
+
+```bash
+docker build -f financial-planner/gateway/Dockerfile -t financial-planner-gateway:local financial-planner
+docker build -f financial-planner/ledger/Dockerfile -t financial-planner-ledger:local financial-planner
+```
+
+Для ручного запуска Gateway сначала выполните шаги 1–2 выше. Если Compose Gateway уже запущен, освободите порт и запустите образ в той же сети:
+
+```bash
+docker compose stop gateway
+docker run --rm --name financial-planner-gateway-manual \
+  --network financial-planner_default -p 8080:8080 \
+  -e 'DATABASE_URL=postgres://postgres:postgres@db:5432/cashapp?sslmode=disable' \
+  financial-planner-gateway:local
+```
+
+В другом терминале `curl http://localhost:8080/ping` должен вернуть `{"message":"pong"}`. Остановите ручной контейнер через `Ctrl+C`; для возврата к Compose выполните `docker compose up -d --wait gateway`. Имя сети указано для стандартного проекта `financial-planner`; при запуске с `docker compose -p NAME` оно будет `NAME_default`.
+
+Ledger-образ запускает существующий CLI `./cmd/ledger`: он подключается к БД, выводит бюджеты и транзакции и завершает работу. HTTP-сервером Ledger пока не является; сервис `ledger` в Compose появится в следующем задании.
+
+### Проверка ДЗ 11
+
+Оба multi-stage образа успешно собраны через `docker build`. Ручной `docker run -p 8080:8080` вернул `{"message":"pong"}`. Затем в отдельном Compose-проекте выполнены 17 cURL-проверок с хоста и 4 HTTP-проверки через `wget` из контейнера: бюджеты, одиночные расходы, bulk, сводка, ошибки валидации и превышения бюджета. Оба сервиса получили `healthy`; Ledger-образ отдельно выполнил CLI без добавления сервиса в Compose. Приложения работают от пользователя `app`.
+
+После `docker compose down` и повторного `up` данные и применённые миграции сохранились в именованном томе. Тестовые контейнеры, сеть и отдельный тестовый том после проверки удалены; собранные образы сохранены локально. Для своего стенда используйте команды выше.
+
 ## Запуск
+
+Следующий вариант запускает Gateway непосредственно на хосте, без контейнера приложения.
 
 Нужен Go 1.27.0. Выполните из корня репозитория:
 

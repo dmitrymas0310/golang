@@ -1,5 +1,7 @@
 # Gateway
 
+Контейнерный запуск описан в [корневом README](../../README.md#docker-compose-gateway-и-postgresql-дз-11): PostgreSQL → миграции Goose с хоста → Gateway → проверка healthcheck и API. `gateway/Dockerfile` собирает библиотеку Ledger вместе с Gateway; контекст сборки — весь `financial-planner`. Compose использует DSN с хостом `db`, порт Gateway — `8080`.
+
 Gateway обслуживает прежние HTTP-эндпойнты транзакций и бюджетов. Он получает готовый `ledger.Service` через фабрику `ledger.Open(ctx)`: данные хранятся в общей PostgreSQL, а результаты отчётов — в Redis с TTL **30 секунд**. CLI Ledger проверяет подключение и показывает данные; отдельный HTTP-процесс Ledger не требуется.
 
 При запуске фабрика Ledger читает окружение, открывает PostgreSQL и проверяет его через `PingContext`, создаёт репозитории и сервис, подключает Redis. Миграции выполняются отдельно. Фабрика возвращает `(service, closeFn, err)`; Gateway передаёт сервис в конструктор `api.NewHandler` и регистрирует маршруты методом `RegisterRoutes` и вызывает `defer closeFn()` внутри `run`. При ошибке запуска `main` логирует ошибку и завершает процесс с ненулевым кодом. При ошибке HTTP-сервера ресурсы закрываются до завершения процесса.
