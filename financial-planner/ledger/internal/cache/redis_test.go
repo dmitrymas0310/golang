@@ -98,8 +98,11 @@ func TestRedisAuthenticationFailure(t *testing.T) {
 	t.Setenv("REDIS_ADDR", server.Addr())
 	t.Setenv("REDIS_PASSWORD", "wrong")
 	t.Setenv("REDIS_DB", "0")
-	if err := Init(context.Background()); err == nil {
-		Close()
-		t.Fatal("wrong Redis password accepted")
+	if err := Init(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { Close() })
+	if _, _, err := Get(t.Context(), "secret"); err == nil {
+		t.Fatal("operation accepted wrong Redis password")
 	}
 }

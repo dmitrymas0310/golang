@@ -26,6 +26,7 @@ services:
     environment:
       DATABASE_URL: ${LEDGER_DATABASE_URL:-postgres://postgres:postgres@db:5432/cashapp?sslmode=disable}
       GRPC_PORT: ${GRPC_PORT:-50051}
+      METRICS_PORT: ${METRICS_PORT:-9090}
       STARTUP_TIMEOUT: ${STARTUP_TIMEOUT:-5s}
       SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-5s}
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
@@ -34,10 +35,10 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
     expose:
       - "${GRPC_PORT:-50051}"
+    ports:
+      - "${METRICS_BIND_ADDR:-127.0.0.1}:${METRICS_PORT:-9090}:${METRICS_PORT:-9090}"
     depends_on:
       db:
-        condition: service_healthy
-      redis:
         condition: service_healthy
     stop_grace_period: ${STOP_GRACE_PERIOD:-10s}
 

@@ -3,7 +3,6 @@ package cache
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"os"
 	"strconv"
@@ -51,18 +50,16 @@ type Cache struct {
 }
 
 func New(ctx context.Context) (*Cache, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	options, err := optionsFromEnv()
 	if err != nil {
 		return nil, err
 	}
 	connection := redis.NewClient(options)
-	pingCtx, cancel := context.WithTimeout(ctx, operationTimeout)
-	defer cancel()
-	if err := connection.Ping(pingCtx).Err(); err != nil {
-		connection.Close()
-		return nil, fmt.Errorf("connect to Redis: %w", err)
-	}
-	log.Printf("Redis connected: addr=%s db=%d", options.Addr, options.DB)
+	// Failed operations retain the client; later requests reconnect automatically.
+	log.Printf("Redis client configured (lazy connection): addr=%s db=%d", options.Addr, options.DB)
 	return &Cache{client: connection}, nil
 }
 

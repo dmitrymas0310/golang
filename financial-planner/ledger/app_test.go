@@ -249,3 +249,40 @@ func (r *factoryRows) Next(values []driver.Value) error {
 	copy(values, r.values)
 	return nil
 }
+
+func TestFactoryRecoversRedisWithoutRestart(t *testing.T) {
+	server := miniredis.RunT(t)
+	address := server.Addr()
+	server.Close()
+	t.Setenv("REDIS_ADDR", address)
+	t.Setenv("REDIS_DB", "0")
+	t.Setenv("REDIS_PASSWORD", "")
+	state := &factoryDBState{}
+	connection := sql.OpenDB(factoryConnector{state})
+	t.Cleanup(func() { connection.Close() })
+	application, closeFn, err := openWithDatabase(t.Context(), func(ctx context.Context) (*sql.DB, error) {
+		return connection, connection.PingContext(ctx)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(closeFn)
+	if budgets, err := application.ListBudgets(t.Context()); err != nil || len(budgets) != 1 {
+		t.Fatal(budgets, err)
+	}
+	if err := server.StartAddr(address); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if budgets, err := application.ListBudgets(t.Context()); err != nil || len(budgets) != 1 {
+			t.Fatal(budgets, err)
+		}
+	}
+	if state.queries.Load() != 2 {
+		t.Fatal("application failed to start using recovered Redis", state.queries.Load())
+	}
+	stats := application.CacheStats()
+	if stats.Hits != 1 || stats.Misses != 2 || stats.ReadErrors != 1 {
+		t.Fatal(stats)
+	}
+}

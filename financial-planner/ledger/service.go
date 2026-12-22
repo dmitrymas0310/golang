@@ -15,12 +15,18 @@ type Service interface {
 	service.Service
 	service.ReportService
 	Check(context.Context) error
+	CacheStats() service.CacheStats
 }
 
 type applicationService struct {
 	service.Service
 	service.ReportService
 	uncached service.Service
+	metrics  *service.CacheMetrics
+}
+
+func (s *applicationService) CacheStats() service.CacheStats {
+	return s.metrics.Snapshot()
 }
 
 // Check bypasses caches so readiness continues to reflect PostgreSQL health.
@@ -45,6 +51,18 @@ func (legacyReportCache) Delete(ctx context.Context, key string) error {
 	return cache.Delete(ctx, key)
 }
 
+func (legacyReportCache) GetVersioned(ctx context.Context, key string) ([]byte, string, bool, error) {
+	return cache.GetVersioned(ctx, key)
+}
+
+func (legacyReportCache) SetIfVersion(ctx context.Context, key string, value []byte, version string, ttl time.Duration) (bool, error) {
+	return cache.SetIfVersion(ctx, key, value, version, ttl)
+}
+
+func (legacyReportCache) Invalidate(ctx context.Context, key string) error {
+	return cache.Invalidate(ctx, key)
+}
+
 var ErrValidation = service.ErrValidation
 
 // NewService собирает PostgreSQL-реализацию приложения с переданным подключением.
@@ -53,15 +71,22 @@ func NewService(connection *sql.DB) Service {
 	return newService(connection, legacyReportCache{})
 }
 
-func newService(connection *sql.DB, cache service.BudgetCache) Service {
+type applicationCache interface {
+	service.BudgetCache
+	service.ReportCache
+}
+
+func newService(connection *sql.DB, cache applicationCache) Service {
 	uncached := service.New(
 		pg.NewBudgetRepository(connection),
 		pg.NewTransactionRepository(connection),
 		pg.NewUnitOfWork(connection),
 	)
+	metrics := new(service.CacheMetrics)
 	return &applicationService{
-		Service:       service.WithBudgetCache(uncached, cache),
+		Service:       service.WithBudgetCache(uncached, cache, metrics),
 		uncached:      uncached,
+		metrics:       metrics,
 		ReportService: service.NewReportService(pg.NewReportRepository(connection), cache),
 	}
 }

@@ -25,9 +25,9 @@ func openWithDatabase(ctx context.Context, connect func(context.Context) (*sql.D
 	}
 	redisCache, err := cache.New(ctx)
 	if err != nil {
-		log.Printf("Redis cache unavailable; reports will use PostgreSQL: %v", err)
+		log.Printf("Redis cache configuration invalid; using PostgreSQL: %v", err)
 	}
-	// Отмена запуска фатальна, даже если она произошла во время необязательного Redis PING.
+	// Отмена запуска фатальна даже при необязательном Redis.
 	if err := ctx.Err(); err != nil {
 		redisCache.Close()
 		connection.Close()

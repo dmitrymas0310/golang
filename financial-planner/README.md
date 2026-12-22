@@ -7,7 +7,7 @@ HTTP / Google Apps Script
           ↓
        Gateway ──gRPC── Auth ── PostgreSQL (auth_users)
           └──────gRPC── Ledger ── PostgreSQL (budgets, expenses)
-                           └──── Redis (кеш отчётов)
+                           └──── Redis (кеш бюджетов и отчётов)
 ```
 
 - `gateway/internal/api`: HTTP DTO, JWT middleware, статусы, OpenAPI; `internal/authclient` и `internal/ledgerclient` владеют gRPC-соединениями.
